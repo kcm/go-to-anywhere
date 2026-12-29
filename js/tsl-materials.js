@@ -686,10 +686,11 @@ function createCurtainWallMaterial(opts = {}) {
     reflectivity = 0.92,
     seed = 1.0,
     boxLocal = false,
-    footprintLocal = false
+    footprintLocal = false,
+    perBuildingTint = false
   } = opts;
 
-  const cacheKey = `${glassTint}_${frameTint}_${windowWidth}_${floorHeight}_${litProbability}_${warmth}_${reflectivity}_${seed}_${boxLocal}_${footprintLocal}`;
+  const cacheKey = `${glassTint}_${frameTint}_${windowWidth}_${floorHeight}_${litProbability}_${warmth}_${reflectivity}_${seed}_${boxLocal}_${footprintLocal}_${perBuildingTint}`;
   if (_curtainWallCache.has(cacheKey)) {
     return _curtainWallCache.get(cacheKey);
   }
@@ -709,6 +710,7 @@ function createCurtainWallMaterial(opts = {}) {
   const uReflectivity = uniform(reflectivity);
   const uSeed = uniform(seed);
   const cCanyonBounce = color(0xe89c68);
+  const bldgTint = perBuildingTint ? attribute('bldgTint', 'vec4') : null;
 
   mat.aoNode = canyonSkyAONode();
 
@@ -775,7 +777,8 @@ function createCurtainWallMaterial(opts = {}) {
     // Interior mapping behind the upper-floor glazing.
     const pooledDirt = float(1.0).sub(smoothstep(spandrelRatio, spandrelRatio + 0.22, cellUV.y)).mul(0.32);
     const grime = float(0.56).add(pooledDirt).clamp(0.0, 0.92);
-    const glazedBase = mix(aptRoom.xyz.mul(color(0xb6c6bf)), cGlass, grime);
+    const effectiveGlass = bldgTint ? mix(cGlass, bldgTint.rgb, bldgTint.w.mul(0.55)) : cGlass;
+    const glazedBase = mix(aptRoom.xyz.mul(color(0xb6c6bf)), effectiveGlass, grime);
 
     const glassColor = mix(glazedBase, envReflection, fresnel.mul(uReflectivity).add(0.18))
       .add(cityUniforms.uSunColor.mul(sunSpec));
@@ -787,7 +790,8 @@ function createCurtainWallMaterial(opts = {}) {
     const canyonGlow = cCanyonBounce.mul(canyonBand.mul(cityUniforms.uCanyonBounce).mul(0.16));
 
     const roofNoise = noise2D(positionWorld.xz.mul(0.35));
-    const roofColor = mix(color(0x202429), color(0x3b4149), roofNoise);
+    const roofBase = mix(color(0x202429), color(0x3b4149), roofNoise);
+    const roofColor = bldgTint ? mix(roofBase, bldgTint.rgb, bldgTint.w.mul(0.45)) : roofBase;
 
     const facadeCol = mix(frameBase, glassColor, isGlassPane.mul(float(1.0).sub(isMechFloor))).add(canyonGlow);
     const mechCol = mix(cFrame.mul(0.36), cFrame.mul(0.76), louverStripes);
@@ -873,10 +877,11 @@ function createPreWarBuildingMaterial(opts = {}) {
     seed = 42.0,
     boxLocal = false,
     footprintLocal = false,
-    cornerPier = 1.2 // solid masonry at both ends of every wall above the shopfronts (box-local mode)
+    cornerPier = 1.2, // solid masonry at both ends of every wall above the shopfronts (box-local mode)
+    perBuildingTint = false
   } = opts;
 
-  const cacheKey = `${stoneColor}_${trimColor}_${windowWidth}_${floorHeight}_${litProbability}_${warmth}_${crownGlowHeight}_${seed}_${boxLocal}_${footprintLocal}_${cornerPier}`;
+  const cacheKey = `${stoneColor}_${trimColor}_${windowWidth}_${floorHeight}_${litProbability}_${warmth}_${crownGlowHeight}_${seed}_${boxLocal}_${footprintLocal}_${cornerPier}_${perBuildingTint}`;
   if (_preWarCache.has(cacheKey)) {
     return _preWarCache.get(cacheKey);
   }
@@ -899,6 +904,7 @@ function createPreWarBuildingMaterial(opts = {}) {
   const uSeed = uniform(seed);
   const cSoot = color(0x4a4236);
   const cCanyonBounce = color(0xe89c68);
+  const bldgTint = perBuildingTint ? attribute('bldgTint', 'vec4') : null;
 
   const halfWinX = (1.0 - windowRatioX) * 0.5;
   const halfWinY = (1.0 - windowRatioY) * 0.5;
@@ -1065,9 +1071,11 @@ function createPreWarBuildingMaterial(opts = {}) {
       signPaint.assign(vec4(mix(ground, ink, max(letters, border)), cover));
     });
 
-    const wallTint = mix(mix(cStone, backTint, back), signPaint.xyz, signPaint.w);
+    const effectiveStone = bldgTint ? mix(cStone, bldgTint.rgb, bldgTint.w) : cStone;
+    const wallTint = mix(mix(effectiveStone, backTint, back), signPaint.xyz, signPaint.w);
     // Trim stone on the band courses, the storefront fascia, the coping capping every wall, and the hillside foundation below vCoord = 0.22
     const foundationPlinth = footprintLocal ? float(1.0).sub(step(0.22, vCoord)).mul(float(1.0).sub(isRoof)) : float(0.0);
+    const contactAO = footprintLocal ? mix(float(0.76), float(1.0), smoothstep(0.0, 0.78, vCoord)) : float(1.0);
     const trimMix = max(max(isCornice.mul(0.62), coping.mul(0.8)), foundationPlinth.mul(0.75));
     const masonryTint = mix(wallTint, mix(cTrim, color(0x88837a), foundationPlinth), trimMix)
       .mul(brickRnd.mul(0.14).add(1.0))
@@ -1075,9 +1083,10 @@ function createPreWarBuildingMaterial(opts = {}) {
     const masonryWithMortar = mix(masonryTint, masonryTint.mul(0.62), mortarJoint);
     const masonryWeathered = mix(masonryWithMortar, cSoot, sootDirt)
       .mul(float(1.0).sub(corniceShadow))
-      .mul(float(1.0).sub(isSillUnderShadow.mul(0.42)))
+      .mul(float(1.0).sub(isSillUnderShadow.mul(0.45)))
       .mul(float(1.0).sub(acUnderShadow))
-      .add(cityUniforms.uSunColor.mul(isSillTop.mul(0.24)))
+      .mul(contactAO)
+      .add(cityUniforms.uSunColor.mul(isSillTop.mul(0.26)))
       .add(canyonGlow);
 
     // Upper apartment floors use interior mapping behind grimy soda-lime glazing.
@@ -1087,14 +1096,15 @@ function createPreWarBuildingMaterial(opts = {}) {
 
     const viewDir = normalize(cameraPosition.sub(positionWorld));
     const fresnel = pow(clamp(float(1.0).sub(abs(dot(viewDir, normalWorldGeometry))), 0.0, 1.0), 2.0);
-    const recessShade = float(1.0).sub(max(lintelShadow, jambShadow));
+    const recessShade = float(1.0).sub(max(lintelShadow.mul(1.05), jambShadow));
 
     const upperGlassBase = mix(aptRoom.xyz.mul(color(0xb6c6bf)), cGlass, upperGrime);
     const glassCol = mix(upperGlassBase, cityUniforms.uSkyHorizonColor, fresnel.mul(0.52).add(0.08)).mul(recessShade);
 
     const frameCol = masonryTint.mul(0.46).mul(recessShade);
     const roofNoise = noise2D(positionWorld.xz.mul(0.35));
-    const roofCol = mix(cTrim.mul(0.42), cTrim.mul(0.62), roofNoise);
+    const roofBase = mix(cTrim.mul(0.42), cTrim.mul(0.62), roofNoise);
+    const roofCol = bldgTint ? mix(roofBase, bldgTint.rgb.mul(roofNoise.mul(0.24).add(0.86)), bldgTint.w) : roofBase;
 
     const wallOrRoof = mix(masonryWeathered, roofCol, isRoof);
     const withFrames = mix(wallOrRoof, frameCol, isWindowOpening.mul(sashMask));
@@ -3486,6 +3496,38 @@ function createCarFlareMaterial() {
   return mat;
 }
 
+/**
+ * Lightweight far-skyline block material for GFS2 distant city silhouettes.
+ * Uses vertex color, subtle floor-band shading, and dusk/night emissive window twinkle.
+ */
+function createFarSkylineMaterial() {
+  const mat = new THREE.MeshStandardNodeMaterial({
+    vertexColors: true,
+    roughness: 0.72,
+    metalness: 0.14
+  });
+  const isSide = float(1.0).sub(step(0.7, abs(normalWorldGeometry.y)));
+  const along = mix(positionWorld.x, positionWorld.z, step(abs(normalWorldGeometry.z), abs(normalWorldGeometry.x)));
+  const floorBand = fract(positionWorld.y.div(3.8));
+  const bayCell = fract(along.div(3.2));
+  const winMask = smoothstep(0.20, 0.30, floorBand)
+    .mul(float(1.0).sub(smoothstep(0.78, 0.88, floorBand)))
+    .mul(smoothstep(0.18, 0.28, bayCell))
+    .mul(float(1.0).sub(smoothstep(0.74, 0.84, bayCell)))
+    .mul(isSide);
+  const cellId = vec2(floor(along.div(3.2)), floor(positionWorld.y.div(3.8)));
+  const cellRand = hash2D(cellId);
+  const lit = step(0.62, cellRand).mul(winMask);
+
+  const baseCol = attribute('color', 'vec3');
+  const distShade = mix(float(1.0), float(0.84), smoothstep(0.0, 1.0, floorBand.sub(0.5).abs().mul(2.0)).mul(isSide));
+  mat.colorNode = baseCol.mul(distShade).mul(mix(float(1.0), float(0.78), winMask.mul(0.55)));
+  mat.emissiveNode = mix(color(0xffd292), color(0xffe9c2), cellRand)
+    .mul(lit)
+    .mul(cityUniforms.uInteriorGlow.mul(0.45));
+  return mat;
+}
+
 export {
   cityUniforms,
   waterDisturb,
@@ -3494,6 +3536,7 @@ export {
   filteredPulse,
   createCurtainWallMaterial,
   createPreWarBuildingMaterial,
+  createFarSkylineMaterial,
   createFacadeBoxes,
   createChryslerCrownMaterial,
   createCarPaintMaterial,

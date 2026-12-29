@@ -35,7 +35,8 @@ import {
 } from './tsl-materials.js';
 import { GEO } from './city-geodata.js';
 import { CITY_PACK } from './city-packs.js';
-import { REAL_BUILDINGS } from './building-geodata.js';
+import { loadLegacyBuildings } from './building-geodata.js';
+import { createWorldStreamer } from './world-streamer.js';
 import { createBuildingFootprints } from './building-footprints.js';
 import { buildHouses, streamHouses } from './houses.js';
 import { TIER } from './device-tier.js';
@@ -221,7 +222,7 @@ function createHouseRoofs(items) {
   return group;
 }
 
-function buildCityBlocks(scene, landmarkColliders = [], addresses = null, gasStations = null) {
+async function buildCityBlocks(scene, landmarkColliders = [], addresses = null, gasStations = null, opts = {}) {
   const group = new THREE.Group();
   group.name = 'CityBlocks';
   const colliders = [];
@@ -402,14 +403,66 @@ function buildCityBlocks(scene, landmarkColliders = [], addresses = null, gasSta
     }
     return false;
   };
+  const landmarkReserves = [...LANDMARK_RESERVE, ...landmarkColliders.map((c) =>
+    ({ x0: c.minX, x1: c.maxX, z0: c.minZ, z1: c.maxZ, height: c.maxY ?? Infinity }))];
+
+  // Try GTA2 tiled world streaming first (skips loading legacy building-geodata.bin.gz completely)
+  const streamMaterials = facades.map(([create, opts]) => create({ ...opts, footprintLocal: true, perBuildingTint: true }));
+  const worldStreamer = await createWorldStreamer({
+    group,
+    materials: streamMaterials,
+    landmarkReserves: landmarkReserves.map((r) => ({ x0: r.x0, x1: r.x1, z0: r.z0, z1: r.z1 })),
+    addresses,
+    tier: TIER,
+    onColliders: (added, removed) => {
+      if (removed && removed.size) {
+        let n = 0;
+        for (let i = 0; i < colliders.length; i++) if (!removed.has(colliders[i])) colliders[n++] = colliders[i];
+        colliders.length = n;
+      }
+      if (added && added.length) colliders.push(...added);
+      opts.onColliders?.(added, removed);
+    },
+    onBlocksChanged: (added, removed) => {
+      if (removed && removed.size) {
+        let n = 0;
+        for (let i = 0; i < allBlocks.length; i++) if (!removed.has(allBlocks[i])) allBlocks[n++] = allBlocks[i];
+        allBlocks.length = n;
+      }
+      if (added && added.length) allBlocks.push(...added);
+    },
+  });
+
+  if (worldStreamer) {
+    const startX = Number.isFinite(opts.startX) ? opts.startX : 0;
+    const startZ = Number.isFinite(opts.startZ) ? opts.startZ : 0;
+    await worldStreamer.preloadAround(startX, startZ);
+    const canopies = canopyFootprints(gasStations);
+    if (canopies.length || (gasStations && gasStations.canopies)) {
+      const gas = buildGasStations(gasStations);
+      group.add(gas.group);
+      colliders.push(...gas.colliders);
+    }
+    scene.add(group);
+    return {
+      group,
+      colliders,
+      allBlocks,
+      worldStreamer,
+      update(focusX, focusZ, force = false) {
+        worldStreamer.update(focusX, focusZ, force);
+      },
+      updateLights() {},
+    };
+  }
+
+  const REAL_BUILDINGS = await loadLegacyBuildings();
   const surveyedBuildings = REAL_BUILDINGS.filter((b) => !isBridgeSupportBldg(b)
     && !LANDMARK_RESERVE.some((h) =>
       b.polygons.some((p) => polygonContains({ outer: p.outer, holes: [] }, h.x, h.z)))
     && !landmarkColliders.some((c) => b.minX < c.maxX && b.maxX > c.minX && b.minZ < c.maxZ && b.maxZ > c.minZ
       && b.polygons.some((p) => polygonBoxOverlaps(p, (c.minX + c.maxX) / 2, (c.minZ + c.maxZ) / 2,
         (c.maxX - c.minX) / 2, (c.maxZ - c.minZ) / 2))));
-  const landmarkReserves = [...LANDMARK_RESERVE, ...landmarkColliders.map((c) =>
-    ({ x0: c.minX, x1: c.maxX, z0: c.minZ, z1: c.maxZ, height: c.maxY ?? Infinity }))];
   const hitR = (a, x0, x1, z0, z1) => a.x0 < x1 && a.x1 > x0 && a.z0 < z1 && a.z1 > z0;
   const buildingReserves = [];
   const reserveCells = new Map();

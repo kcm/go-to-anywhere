@@ -38,7 +38,8 @@
   <link rel="modulepreload" href="./js/city-grid.js" />
   <link rel="modulepreload" href="./js/buildings.js" />
   <link rel="modulepreload" href="./js/building-details.js" />
-  <link rel="modulepreload" href="./js/building-geodata.js" />
+  <link rel="modulepreload" href="./js/world-pack-codec.js" />
+  <link rel="modulepreload" href="./js/world-streamer.js" />
   <link rel="modulepreload" href="./js/building-footprints.js" />
   <link rel="modulepreload" href="./js/building-collision.js" />
   <link rel="modulepreload" href="./js/fire-escapes.js" />
@@ -392,7 +393,7 @@
         <span class="loader-tier-label">Mode:</span>
         <div id="loader-tier-switch" class="tier-switch" role="group" aria-label="City Detail &amp; Memory Mode">
           <button class="tier-btn" data-tier="full" type="button" title="Full Mode: Pre-builds the entire city in memory with maximum draw distance, dynamic sun shadows, 100% traffic &amp; pedestrians">Full</button>
-          <button class="tier-btn active" data-tier="light" type="button" title="Lite Mode: Streams ground &amp; houses within 950 m around you for lower memory &amp; battery draw">Lite</button>
+          <button class="tier-btn active" data-tier="light" type="button" title="Lite Mode: Streams 1 km tiled city packs with native 1080p resolution, dynamic sun shadows &amp; far skyline LOD">Lite</button>
           <label class="tier-insanity is-disabled" title="Insanity Mode (requires Full): Enables 11-pass HDR Bloom, Screen-Space Reflections, 4x MSAA &amp; 3072x1536 shadow cascades">
             <input type="checkbox" class="tier-insanity-cb" disabled />
             <span>Insanity</span>
@@ -533,7 +534,7 @@
           </select>
           <div id="tier-switch" class="tier-switch" role="group" aria-label="City Detail &amp; Memory Mode">
             <button id="tier-full" class="tier-btn" data-tier="full" type="button" title="Full Mode: Pre-builds the entire city in memory with maximum draw distance, dynamic sun shadows, 100% traffic &amp; pedestrians">Full</button>
-            <button id="tier-lite" class="tier-btn active" data-tier="light" type="button" title="Lite Mode: Streams ground &amp; houses within 950 m around you for lower memory &amp; battery draw">Lite</button>
+            <button id="tier-lite" class="tier-btn active" data-tier="light" type="button" title="Lite Mode: Streams 1 km tiled city packs with native 1080p resolution, dynamic sun shadows &amp; far skyline LOD">Lite</button>
             <label class="tier-insanity is-disabled" title="Insanity Mode (requires Full): Enables 11-pass HDR Bloom, Screen-Space Reflections, 4x MSAA &amp; 3072x1536 shadow cascades">
               <input id="tier-insanity" type="checkbox" class="tier-insanity-cb" disabled />
               <span>Insanity</span>
@@ -729,7 +730,7 @@
         </select>
         <div id="map-tier-switch" class="tier-switch" role="group" aria-label="City Detail &amp; Memory Mode">
           <button class="tier-btn" data-tier="full" type="button" title="Full Mode: Pre-builds the entire city in memory with maximum draw distance, dynamic sun shadows, 100% traffic &amp; pedestrians">Full</button>
-          <button class="tier-btn active" data-tier="light" type="button" title="Lite Mode: Streams ground &amp; houses within 950 m around you for lower memory &amp; battery draw">Lite</button>
+          <button class="tier-btn active" data-tier="light" type="button" title="Lite Mode: Streams 1 km tiled city packs with native 1080p resolution, dynamic sun shadows &amp; far skyline LOD">Lite</button>
           <label class="tier-insanity is-disabled" title="Insanity Mode (requires Full): Enables 11-pass HDR Bloom, Screen-Space Reflections, 4x MSAA &amp; 3072x1536 shadow cascades">
             <input type="checkbox" class="tier-insanity-cb" disabled />
             <span>Insanity</span>

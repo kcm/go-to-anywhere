@@ -273,8 +273,8 @@ class LightingSystem {
     this.sunLight = new SunLight(0xffca92, 5.8);
     this.sunLight.position.copy(TIME_PRESETS.golden.sunDir);
     this.sunLight.castShadow = Boolean(TIER.shadows);
-    // Two cascades share an atlas: use 1536px tiles in Insanity mode and 1024px in Full mode to cut shadow fill cost by 55%.
-    const tile = TIER.name === 'insanity' && !FIREFOX ? 1536 : 1024;
+    // Two cascades share an atlas: 2048px tiles in Insanity, 1536px in Full, and 1024px in Lite mode.
+    const tile = FIREFOX ? 1024 : (TIER.name === 'insanity' ? 2048 : (TIER.name === 'full' ? 1536 : 1024));
     this.sunLight.shadow.mapSize.set(tile, tile);
     this.sunLight.shadow.camera.near = 0.5;
     this.sunLight.shadow.camera.far = 200;

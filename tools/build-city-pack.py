@@ -2349,8 +2349,57 @@ out body;
         'dome': 2, 'onion': 2, 'mansard': 2,
     }
 
+    def parse_height_val_m(val):
+        if not val:
+            return None
+        s = str(val).lower().strip()
+        m = re.match(r'([\d.]+)', s)
+        if not m:
+            return None
+        num = float(m.group(1))
+        if 'ft' in s or "'" in s:
+            num *= 0.3048
+        return num
+
+    def extract_osm_meta(tags, kind):
+        raw_lv = None
+        if 'building:levels' in tags:
+            m = re.match(r'([\d.]+)', str(tags['building:levels']))
+            if m:
+                lv = float(m.group(1))
+                if 1 <= lv <= 120:
+                    raw_lv = int(round(lv))
+        min_h = parse_height_val_m(tags.get('min_height'))
+        if min_h is None and 'building:min_level' in tags:
+            m = re.match(r'([\d.]+)', str(tags['building:min_level']))
+            if m:
+                mlv = float(m.group(1))
+                if 0 <= mlv <= 100:
+                    floor_h = 3.8 if kind in (2, 3, 5, 6) else 3.1
+                    min_h = mlv * floor_h
+        year = 0
+        sd = str(tags.get('start_date') or tags.get('year_built') or '').strip()
+        if sd:
+            ym = re.search(r'(1[789]\d{2}|20\d{2})', sd)
+            if ym:
+                year = int(ym.group(1))
+        has_explicit_h = ('height' in tags) or ('building:levels' in tags)
+        has_shop = bool(tags.get('shop') or tags.get('amenity') in ('restaurant', 'cafe', 'bar', 'bank', 'fast_food', 'pharmacy', 'bakery'))
+        return {
+            'color': tags.get('building:colour', ''),
+            'roof_color': tags.get('roof:colour', ''),
+            'material': tags.get('building:material', ''),
+            'roof_shape': tags.get('roof:shape', ''),
+            'levels': raw_lv,
+            'min_height': max(0.0, float(min_h or 0.0)),
+            'year': year,
+            'has_shop': has_shop,
+            'has_explicit_height': has_explicit_h,
+        }
+
     buildings = []
     building_parts = []
+    building_part_polys = []
     roof_shapes = []
     fuel_canopies = []
     addresses = []
@@ -2398,6 +2447,24 @@ out body;
                 'roofShape': tags.get('roof:shape', 'flat'),
                 'color': tags.get('building:colour', ''),
             })
+            try:
+                ppoly = Polygon(pts)
+                if not ppoly.is_valid:
+                    ppoly = ppoly.buffer(0)
+                if isinstance(ppoly, Polygon) and not ppoly.is_empty and 8.0 <= ppoly.area <= 120000.0:
+                    pkind = classify_building(tags, ppoly.area, cx, cz)
+                    pmeta = extract_osm_meta(tags, pkind)
+                    building_part_polys.append({
+                        'geom': ppoly,
+                        'cx': cx,
+                        'cz': cz,
+                        'height': max(3.0, min(350.0, float(ph))),
+                        'kind': pkind,
+                        'name': (tags.get('name') or '').strip(),
+                        **pmeta,
+                    })
+            except Exception:
+                pass
 
         if 'building' not in tags or tags.get('building') in ('no', 'bridge', 'construction', 'ruins', 'pylon', 'anchorage', 'pier'):
             continue
@@ -2437,6 +2504,7 @@ out body;
                 if tags.get('amenity') == 'fuel' or (6.0 <= L <= 45.0 and 4.0 <= W_can <= 25.0):
                     fuel_canopies.extend([r1(cx), r1(cz), round(ang, 3), r1(L), r1(W_can), 1])
 
+        bmeta = extract_osm_meta(tags, kind)
         buildings.append({
             'geom': poly,
             'cx': cx,
@@ -2444,6 +2512,7 @@ out body;
             'height': height,
             'kind': kind,
             'name': (tags.get('name') or '').strip(),
+            **bmeta,
         })
 
     for rel in relations:
@@ -2464,6 +2533,7 @@ out body;
             rshape = 1
         if rshape:
             roof_shapes.extend([r1(c.x), r1(c.y), rshape])
+        bmeta = extract_osm_meta(tags, kind)
         buildings.append({
             'geom': mp,
             'cx': c.x,
@@ -2471,6 +2541,7 @@ out body;
             'height': height,
             'kind': kind,
             'name': (tags.get('name') or '').strip(),
+            **bmeta,
         })
 
     for nid, (x, z, tags) in nodes.items():
@@ -3617,6 +3688,28 @@ out body;
     with gzip.open(transit_gz_path, 'wt', encoding='utf-8', compresslevel=9) as f:
         json.dump(transit_out, f, separators=(',', ':'))
     print(f"Wrote {transit_gz_path} ({len(routes)} routes, {len(stops)} stops, {len(trips)} trips)")
+
+    # ---------------------------------------------------------------------------
+    # 8. Tiled World Packs (GTA2) & Far Skyline (GFS2)
+    # ---------------------------------------------------------------------------
+    print(f"Step 8: Building tiled world packs (GTA2 + GFS2) in {os.path.join(out_dir, 'world')}...")
+    try:
+        tools_dir = os.path.dirname(os.path.abspath(__file__))
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import world_pack_builder
+        world_pack_builder.build_world_packs(
+            city_id=city_id,
+            out_dir=out_dir,
+            buildings=buildings,
+            building_part_polys=building_part_polys,
+            elevation_grid=(ex0, ez0, STEP, cols, rows, cm_elev),
+            historic_districts=cfg.get('historic_districts', []),
+            zoning_fn=zoning_at,
+            sampled_archetypes=sampled_archetypes,
+        )
+    except Exception as exc:
+        print(f"  Warning: world_pack_builder failed ({exc}); legacy pack files remain intact.")
 
     print(
         f"Summary for {city_id}: "

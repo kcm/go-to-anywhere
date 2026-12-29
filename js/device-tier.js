@@ -11,8 +11,8 @@ const TIERS = {
   insanity: { name: 'insanity', stream: 0, shadows: true, bloom: true, reflections: true, antialias: true, scale: 1, traffic: 1, people: 1, farCut: 1, outskirts: true },
   // Whole city in memory at 1080p with 2-cascade sun shadows in a single direct swapchain pass (no offscreen bloom/SSR passes)
   full: { name: 'full', stream: 0, shadows: true, bloom: false, reflections: false, antialias: true, scale: 1, traffic: 1, people: 1, farCut: 1, outskirts: true },
-  // the ground and houses within 950 m built, the rest as the player comes near; no shadow cascades, MSAA or bloom offscreen passes to save GPU & battery
-  light: { name: 'light', stream: 950, shadows: false, bloom: false, reflections: false, antialias: false, scale: 0.75, traffic: 0.75, people: 0.75, farCut: 0.75, outskirts: true },
+  // Streamed 1 km tiled city packs: native 1080p with 2-cascade sun shadows and MSAA
+  light: { name: 'light', stream: 950, shadows: true, bloom: false, reflections: false, antialias: true, scale: 1.0, traffic: 0.75, people: 0.75, farCut: 0.85, outskirts: true },
   // within about 1 km; trees, houses and street details drawn half as far; 1344x756; half the cars, a third of the people
   phone: { name: 'phone', stream: 1000, shadows: false, bloom: false, reflections: false, antialias: false, scale: 0.7, traffic: 0.5, people: 0.35, farCut: 0.5, outskirts: true }
 };
