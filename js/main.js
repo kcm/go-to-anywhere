@@ -261,42 +261,24 @@ async function initApp() {
   await showLoadingStage('Reading the ground\'s heights...');
   const heights = await loadTerrain();
   markInit('terrain');
-  {
-    const saved = load(PLAYER_SAVE_KEY);
-    const defaultCar = CITY_PACK.scenicStarts?.car || { x: -4.5, z: 85 };
-    const at = (saved?.version === 2 && saved.entities?.[saved.activeMode]) || defaultCar;
-    streamGround(TIER.stream, Number.isFinite(at.x) ? at.x : defaultCar.x, Number.isFinite(at.z) ? at.z : defaultCar.z);
-  }
+  const defaultCar = CITY_PACK.scenicStarts?.car || { x: -4.5, z: 85 };
+  const savedStart = load(PLAYER_SAVE_KEY);
+  const startAt = (savedStart?.version === 2 && savedStart.entities?.[savedStart.activeMode]) || defaultCar;
+  const startX = Number.isFinite(startAt.x) ? startAt.x : defaultCar.x;
+  const startZ = Number.isFinite(startAt.z) ? startAt.z : defaultCar.z;
+  streamGround(TIER.stream, startX, startZ);
 
   // 3. Build Geography, Landmarks, Blocks, Street Details & Traffic
   let controllerManager = null;
   let audioSystem = null;
   const {
-    outskirts,
-    cityBlocks,
-    streetDetails,
-    trafficSystem,
-    highwayTraffic,
-    controlsPart,
-    riverPeoplePart,
-    railways,
-    parkedCars,
-    roadWork,
-    allColliders,
-    hydrantSpray,
-    skidEffects,
-    gushList,
-    knockdowns,
-    houseStream
+    outskirts, cityBlocks, streetDetails, trafficSystem, highwayTraffic,
+    controlsPart, riverPeoplePart, railways, parkedCars, roadWork,
+    allColliders, hydrantSpray, skidEffects, gushList, knockdowns,
+    houseStream, worldStreamer
   } = await buildCityWorld({
-    live,
-    scene,
-    quality: QUALITY,
-    tier: TIER,
-    heights,
-    showLoadingStage,
-    markInit,
-    loadCityJson,
+    live, scene, quality: QUALITY, tier: TIER, heights, showLoadingStage,
+    markInit, loadCityJson, startX, startZ,
     getControllerManager: () => controllerManager,
     getAudioSystem: () => audioSystem
   });
@@ -422,7 +404,7 @@ async function initApp() {
     scene.getObjectByName('StreetClusteredLights'),
     ...Object.values(controllerManager.entities).map((entity) => entity.mesh),
     controllerManager.entities.cyclist.helmet
-  ];
+  ].filter(Boolean);
   scene.updateMatrixWorld(true);
   scene.matrixWorldAutoUpdate = false;
   markInit('culling');
@@ -601,6 +583,7 @@ async function initApp() {
       updateGroundStreaming(x, z);
       houseStream?.update(x, z);
     }
+    worldStreamer?.update(cameraSystem.camera.position.x, cameraSystem.camera.position.z);
     if (warmedUp && (++releaseFrame & 31) === 0) {
       freedSinceReport += releaseUploaded(renderer);
       if (freedSinceReport > 0 && elapsed - reportedAt > 12) {
@@ -704,6 +687,20 @@ async function initApp() {
     if (typeof state.hudHidden === 'boolean' && hudToggleBtn && state.hudHidden !== document.body.classList.contains('hud-minimized')) hudToggleBtn.click();
     if (state.map === true) mapSystem.toggleFullMap(true);
   }
+
+  globalThis.__GTA_PERF__ = {
+    get draws() { return renderer.info.render.drawCalls; },
+    get tris() { return renderer.info.render.triangles; },
+    get tier() { return TIER.name; },
+    get city() { return ACTIVE_CITY_ID; },
+    get initTimings() { return initTimings; },
+    get world() { return worldStreamer ? worldStreamer.getStats() : null; },
+    pos: () => { const p = controllerManager.getActiveEntity().position; return { x: p.x, y: p.y, z: p.z }; },
+    teleport: (x, z, h) => controllerManager.teleportActiveTo(x, z, h),
+    setMode: (m) => selectMode(m),
+    setTime: (t) => selectTime(t),
+    setCamera: (c) => selectCamera(c, true),
+  };
 
   game({ renderer, init() {
     if (TIER.scale < 1) renderer.setSize(Math.round(1920 * TIER.scale), Math.round(1080 * TIER.scale), false);

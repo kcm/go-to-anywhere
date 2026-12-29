@@ -42,8 +42,11 @@ export async function buildCityWorld({
   markInit,
   loadCityJson,
   getControllerManager,
-  getAudioSystem
+  getAudioSystem,
+  startX = 0,
+  startZ = 0
 }) {
+  let allColliders = null;
   function finishPart(group, made, cull, still) {
     const culled = cull ? cull(group, [group], quality.shadows) : [];
     if (still) gpuOnly(group);
@@ -98,11 +101,26 @@ export async function buildCityWorld({
   const gasStations = await loadCityJson('data/gas-stations.json', null);
   const roofShapes = await loadCityJson('data/roof-shapes.json', null);
   setRoofShapes(roofShapes);
-  const blocks = live.keep(`blocks-${ACTIVE_CITY_ID}`, () => cityPart((g) => buildCityBlocks(g, landmarks.made.colliders, addresses, gasStations), { cull: setupSceneCulling, still: true }),
+  const onStreamColliders = (added, removed) => {
+    if (!allColliders) return;
+    if (removed && removed.size) {
+      let n = 0;
+      for (const c of allColliders) if (!removed.has(c)) allColliders[n++] = c;
+      allColliders.length = n;
+    }
+    if (added && added.length) allColliders.push(...added);
+    const cm = getControllerManager();
+    if (cm) cm._colliderCells = null;
+  };
+  const blocks = await live.keep(`blocks-${ACTIVE_CITY_ID}`, () => cityPart(async (g) => {
+    return buildCityBlocks(g, landmarks.made.colliders, addresses, gasStations, {
+      startX, startZ, onColliders: onStreamColliders
+    });
+  }, { cull: setupSceneCulling, still: true }),
     { inputs: [heights, landmarks], from: [CITY_MAP, ...BUILDING_DATA, cityAssetPath('data/addresses.json'), cityAssetPath('data/districts.json'), cityAssetPath('data/gas-stations.json'), cityAssetPath('data/roof-shapes.json')] });
   const cityBlocks = blocks.made;
   markInit('blocks');
-  const allColliders = [...landmarkColliders, ...cityBlocks.colliders, ...outskirts.colliders, ...(cityGrid.colliders || [])];
+  allColliders = [...landmarkColliders, ...cityBlocks.colliders, ...outskirts.colliders, ...(cityGrid.colliders || [])];
 
   await showLoadingStage('Placing trees, streetlights and street furniture...');
   const streetFurniture = await loadCityJson('data/street-furniture.json', null);
@@ -231,6 +249,7 @@ export async function buildCityWorld({
     skidEffects,
     gushList,
     knockdowns,
-    houseStream
+    houseStream,
+    worldStreamer: cityBlocks.worldStreamer || null
   };
 }
