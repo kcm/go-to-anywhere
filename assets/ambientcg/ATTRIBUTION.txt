@@ -1,0 +1,6 @@
+CC0 1.0 Universal (Public Domain) PBR Textures sourced from AmbientCG (https://ambientcg.com):
+- Bricks059      -> Brick_Color.jpg, Brick_Roughness.jpg (512x512 JPEG q82)
+- Plaster003     -> Stone_Color.jpg, Stone_Roughness.jpg (512x512 JPEG q82)
+- RoofingTiles010 -> Roof_Color.jpg, Roof_Roughness.jpg (512x512 JPEG q82)
+- Asphalt033     -> Asphalt_Color.jpg, Asphalt_Roughness.jpg (512x512 JPEG q82)
+- Ground054      -> Ground054_1K-JPG_{Color,NormalGL,Roughness}.jpg (existing)

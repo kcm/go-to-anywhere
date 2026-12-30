@@ -408,12 +408,18 @@ async function buildCityBlocks(scene, landmarkColliders = [], addresses = null, 
 
   // Try GTA2 tiled world streaming first (skips loading legacy building-geodata.bin.gz completely)
   const streamMaterials = facades.map(([create, opts]) => create({ ...opts, footprintLocal: true, perBuildingTint: true }));
+  const cityDetailOpts = {
+    waterTowerProb: archMid.waterTowerProb ?? 0.04,
+    allowFireEscapes: archMid.fireEscapes !== false,
+  };
   const worldStreamer = await createWorldStreamer({
+    scene,
     group,
     materials: streamMaterials,
     landmarkReserves: landmarkReserves.map((r) => ({ x0: r.x0, x1: r.x1, z0: r.z0, z1: r.z1 })),
     addresses,
     tier: TIER,
+    cityDetailOpts,
     onColliders: (added, removed) => {
       if (removed && removed.size) {
         let n = 0;
@@ -452,7 +458,9 @@ async function buildCityBlocks(scene, landmarkColliders = [], addresses = null, 
       update(focusX, focusZ, force = false) {
         worldStreamer.update(focusX, focusZ, force);
       },
-      updateLights() {},
+      updateLights(focusPos) {
+        worldStreamer.updateLights(focusPos);
+      },
     };
   }
 
