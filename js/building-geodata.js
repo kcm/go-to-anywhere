@@ -4,6 +4,8 @@
 import { hot } from '../lamp-game.js';
 import { ACTIVE_CITY_ID, cityAssetPath } from './city-packs.js';
 
+const invalidData = () => new Error('Invalid building data.');
+
 async function fetchBuildingBytes() {
   const primary = new URL(`../${cityAssetPath('building-geodata.bin.gz')}`, import.meta.url);
   try {
@@ -13,66 +15,95 @@ async function fetchBuildingBytes() {
   return null;
 }
 
-export async function loadLegacyBuildings() {
-  return hot(import.meta).keep(`realBuildings-${ACTIVE_CITY_ID}`, async () => {
-    const body = await fetchBuildingBytes();
-    if (!body) return [];
-    const data = body[0] === 0x1f && body[1] === 0x8b
-      ? new Uint8Array(await new Response(new Response(body).body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer())
-      : body;
-    const invalidData = () => new Error('Invalid building data.');
-    if (data.length < 12) throw invalidData();
-    const header = new DataView(data.buffer, data.byteOffset, data.byteLength);
-    const xStart = 12 + header.getUint32(4, true), zStart = xStart + header.getUint32(8, true);
-    if (header.getUint32(0, true) !== 0x3142594e || zStart > data.length) throw invalidData();
+async function gunzipIfNeeded(body) {
+  if (body[0] !== 0x1f || body[1] !== 0x8b) return body;
+  const stream = new Response(body).body.pipeThrough(new DecompressionStream('gzip'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
 
-    function stream(start, end) {
-      let cursor = start;
-      return {
-        uint() {
-          let value = 0, shift = 0, byte;
-          do {
-            if (cursor >= end || shift >= 28) throw invalidData();
-            byte = data[cursor++];
-            value |= (byte & 127) << shift;
-            shift += 7;
-          } while (byte & 128);
-          return value;
-        },
-        done: () => cursor === end
-      };
+function createVarintStream(data, start, end) {
+  let cursor = start;
+  return {
+    uint() {
+      let value = 0, shift = 0, byte;
+      do {
+        if (cursor >= end || shift >= 28) throw invalidData();
+        byte = data[cursor++];
+        value |= (byte & 127) << shift;
+        shift += 7;
+      } while (byte & 128);
+      return value;
+    },
+    done: () => cursor === end
+  };
+}
+
+function readDelta(stream) {
+  const value = stream.uint();
+  return (value >>> 1) ^ -(value & 1);
+}
+
+function decodeRing(pointCount, xs, zs, pos) {
+  const ring = [];
+  for (let k = pointCount; k > 0; k--) {
+    pos.x += readDelta(xs);
+    pos.z += readDelta(zs);
+    const point = { x: pos.x * 0.5, z: pos.z * 0.5 };
+    pos.minX = Math.min(pos.minX, point.x);
+    pos.maxX = Math.max(pos.maxX, point.x);
+    pos.minZ = Math.min(pos.minZ, point.z);
+    pos.maxZ = Math.max(pos.maxZ, point.z);
+    ring.push(point);
+  }
+  return ring;
+}
+
+function decodeBuildingRecord(metadata, xs, zs, pos) {
+  const height = metadata.uint();
+  const kind = metadata.uint();
+  const polygons = [];
+  pos.minX = Infinity;
+  pos.maxX = -Infinity;
+  pos.minZ = Infinity;
+  pos.maxZ = -Infinity;
+  for (let n = metadata.uint(); n > 0; n--) {
+    const rings = [];
+    for (let m = metadata.uint(); m > 0; m--) {
+      rings.push(decodeRing(metadata.uint(), xs, zs, pos));
     }
-    const metadata = stream(12, xStart), xs = stream(xStart, zStart), zs = stream(zStart, data.length);
-    const uint = () => metadata.uint();
-    const delta = s => { const value = s.uint(); return (value >>> 1) ^ -(value & 1); };
-    const count = uint();
-    if (count > (xStart - 12) / 5) throw invalidData();
-    let x = 0, z = 0;
+    polygons.push({ outer: rings[0], holes: rings.slice(1) });
+  }
+  const { minX, maxX, minZ, maxZ } = pos;
+  return {
+    height, year: 0, kind, polygons,
+    minX, maxX, minZ, maxZ, cx: (minX + maxX) / 2, cz: (minZ + maxZ) / 2
+  };
+}
 
-    const buildings = Array.from({ length: count }, () => {
-      const height = uint(), kind = uint(), polygons = [];
-      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-      for (let n = uint(); n > 0; n--) {
-        const rings = [];
-        for (let m = uint(); m > 0; m--) {
-          const ring = [];
-          for (let k = uint(); k > 0; k--) {
-            x += delta(xs); z += delta(zs);
-            const point = { x: x * 0.5, z: z * 0.5 };
-            minX = Math.min(minX, point.x); maxX = Math.max(maxX, point.x);
-            minZ = Math.min(minZ, point.z); maxZ = Math.max(maxZ, point.z);
-            ring.push(point);
-          }
-          rings.push(ring);
-        }
-        polygons.push({ outer: rings[0], holes: rings.slice(1) });
-      }
-      return {
-        height, year: 0, kind, polygons,
-        minX, maxX, minZ, maxZ, cx: (minX + maxX) / 2, cz: (minZ + maxZ) / 2
-      };
-    });
-    if (!metadata.done() || !xs.done() || !zs.done()) throw invalidData();
-    return buildings;
-  }, { from: [cityAssetPath('building-geodata.bin.gz')] });
+async function loadBuildingRecords() {
+  const body = await fetchBuildingBytes();
+  if (!body) return [];
+  const data = await gunzipIfNeeded(body);
+  if (data.length < 12) throw invalidData();
+  const header = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const xStart = 12 + header.getUint32(4, true);
+  const zStart = xStart + header.getUint32(8, true);
+  if (header.getUint32(0, true) !== 0x3142594e || zStart > data.length) throw invalidData();
+
+  const metadata = createVarintStream(data, 12, xStart);
+  const xs = createVarintStream(data, xStart, zStart);
+  const zs = createVarintStream(data, zStart, data.length);
+  const count = metadata.uint();
+  if (count > (xStart - 12) / 5) throw invalidData();
+
+  const pos = { x: 0, z: 0, minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity };
+  const buildings = Array.from({ length: count }, () => decodeBuildingRecord(metadata, xs, zs, pos));
+  if (!metadata.done() || !xs.done() || !zs.done()) throw invalidData();
+  return buildings;
+}
+
+export async function loadLegacyBuildings() {
+  return hot(import.meta).keep(`realBuildings-${ACTIVE_CITY_ID}`, loadBuildingRecords, {
+    from: [cityAssetPath('building-geodata.bin.gz')]
+  });
 }

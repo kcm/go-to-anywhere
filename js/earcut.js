@@ -369,8 +369,8 @@ function getLeftmost(start) {
 
 function pointInTriangle(ax, ay, bx, by, cx, cy, px, py) {
   return (cx - px) * (ay - py) >= (ax - px) * (cy - py) &&
-         (ax - px) * (by - py) >= (bx - px) * (ay - py) &&
-         (bx - px) * (cy - py) >= (cx - px) * (by - py);
+    (ax - px) * (by - py) >= (bx - px) * (ay - py) &&
+    (bx - px) * (cy - py) >= (cx - px) * (by - py);
 }
 
 function pointInTriangleExceptFirst(ax, ay, bx, by, cx, cy, px, py) {
@@ -379,9 +379,9 @@ function pointInTriangleExceptFirst(ax, ay, bx, by, cx, cy, px, py) {
 
 function isValidDiagonal(a, b) {
   return a.next.i !== b.i && a.prev.i !== b.i && !intersectsPolygon(a, b) &&
-         ((locallyInside(a, b) && locallyInside(b, a) && middleInside(a, b) &&
-           (area(a.prev, a, b.prev) || area(a, b.prev, b))) ||
-          (equals(a, b) && area(a.prev, a, a.next) > 0 && area(b.prev, b, b.next) > 0));
+    ((locallyInside(a, b) && locallyInside(b, a) && middleInside(a, b) &&
+      (area(a.prev, a, b.prev) || area(a, b.prev, b))) ||
+    (equals(a, b) && area(a.prev, a, a.next) > 0 && area(b.prev, b, b.next) > 0));
 }
 
 function area(p, q, r) {
@@ -407,7 +407,7 @@ function intersects(p1, q1, p2, q2) {
 
 function onSegment(p, q, r) {
   return q.x <= Math.max(p.x, r.x) && q.x >= Math.min(p.x, r.x) &&
-         q.y <= Math.max(p.y, r.y) && q.y >= Math.min(p.y, r.y);
+    q.y <= Math.max(p.y, r.y) && q.y >= Math.min(p.y, r.y);
 }
 
 function intersectsPolygon(a, b) {
