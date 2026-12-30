@@ -7,9 +7,7 @@ const os = require('node:os');
 const { spawn } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
-const SCREENSHOT_DIR = path.join(
-  '/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/9ffd54ca-33fa-427f-8c26-5492b6c77ccd/scratch'
-);
+const SCREENSHOT_DIR = process.env.ROBOT_SCREENSHOT_DIR || path.join(os.tmpdir(), 'gta-robot-screenshots');
 
 function findChrome() {
   const candidates = [

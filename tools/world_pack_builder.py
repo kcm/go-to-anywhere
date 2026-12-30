@@ -3,12 +3,12 @@
 Offline tiled world pack compiler (GTA2 + GFS2) for Go To Anywhere (GTA).
 
 Produces under `cities/<city_id>/world/`:
-  - manifest.json                     : pack grid index, hashes, stats, far skyline pointer
-  - far-skyline.<hash8>.bin.gz        : GFS2 coarse OBB skyline blocks for distant views
-  - p_<px>_<pz>.<hash8>.bin.gz        : GTA2 1024 m x 1024 m columnar spatial packs with
-                                        65-entry 128 m tile offsets, point-dictionary vertex
-                                        deduplication, delta+zigzag+byte-plane shuffling,
-                                        baked hill elevations, and offline party-wall culling.
+  - manifest.json: pack grid index, hashes, stats, far skyline pointer
+  - far-skyline.<hash8>.bin.gz: GFS2 coarse OBB skyline blocks for distant views
+  - p_<px>_<pz>.<hash8>.bin.gz: GTA2 1024 m x 1024 m columnar spatial packs with
+    65-entry 128 m tile offsets, point-dictionary vertex deduplication,
+    delta+zigzag+byte-plane shuffling, baked hill elevations, and offline
+    party-wall culling.
 
 All winding and outward normal math matches js/building-footprints.js:
   - In (x, z) coordinates, outer rings have signed shoelace area < 0
@@ -727,411 +727,276 @@ def _write_binary_gz(path, magic, header_dict, payload_bytes):
     return len(gz_bytes), len(blob), hashlib.sha256(gz_bytes).hexdigest()
 
 
-def build_world_packs(
-    city_id,
-    out_dir,
-    buildings,
-    building_part_polys=None,
-    elevation_grid=None,
-    historic_districts=None,
-    zoning_fn=None,
-    sampled_archetypes=None,
+def _clean_building_polys(polys, sample_elev):
+    clean_polys = []
+    total_area = 0.0
+    min_g = float('inf')
+    max_g = float('-inf')
+    for p in polys:
+        sp = p.simplify(0.20, preserve_topology=True)
+        for sub in _poly_parts(sp):
+            if sub.area < 8.0:
+                continue
+            ext = _orient_ring_xz(sub.exterior.coords, is_hole=False)
+            if not ext:
+                continue
+            holes = [hr for h in sub.interiors if (hr := _orient_ring_xz(h.coords, is_hole=True))]
+            clean_polys.append((ext, holes))
+            total_area += sub.area
+            for vx, vz in ext:
+                gh = sample_elev(vx, vz)
+                min_g = min(min_g, gh)
+                max_g = max(max_g, gh)
+    return clean_polys, total_area, min_g, max_g
+
+
+def _sample_occluder_top(sx, sz, rec_id, query_occluders, occluder_ids, occluder_preps, occluder_tops):
+    pt = Point(sx, sz)
+    sample_top = 0.0
+    for gi in query_occluders(pt):
+        if occluder_ids[gi] == rec_id:
+            continue
+        if occluder_preps[gi].contains(pt):
+            sample_top = max(sample_top, occluder_tops[gi])
+    return sample_top
+
+
+def _probe_party_edge(
+    ax, az, bx, bz, rec_id, ground_y, height_m,
+    query_occluders, occluder_ids, occluder_preps, occluder_tops,
 ):
-    """
-    Build GTA2 1 km tiled spatial packs + GFS2 far skyline into `out_dir/world/`.
-    `elevation_grid`: optional tuple `(ex0, ez0, step, cols, rows, elv_cm)`.
-    """
-    world_dir = os.path.join(out_dir, 'world')
-    os.makedirs(world_dir, exist_ok=True)
-    # Remove stale pack files from previous builds
-    for fn in os.listdir(world_dir):
-        if fn.endswith('.bin.gz') or fn == 'manifest.json':
-            try:
-                os.remove(os.path.join(world_dir, fn))
-            except OSError:
-                pass
+    dx = bx - ax
+    dz = bz - az
+    length = math.hypot(dx, dz)
+    if length < 0.35:
+        return True, int(round(height_m * 10)), True
+    nx = -dz / length
+    nz = dx / length
+    hit_min_top = float('inf')
+    for t in (0.2, 0.5, 0.8):
+        sx = ax + dx * t + nx * 0.85
+        sz = az + dz * t + nz * 0.85
+        top = _sample_occluder_top(
+            sx, sz, rec_id, query_occluders, occluder_ids, occluder_preps, occluder_tops,
+        )
+        if top <= ground_y + 0.5:
+            return False, 0, False
+        hit_min_top = min(hit_min_top, top)
+    if hit_min_top < float('inf'):
+        hidden_m = max(0.0, hit_min_top - ground_y)
+        hidden_dm = max(0, min(65535, int(round(hidden_m * 10.0))))
+        return True, hidden_dm, hidden_m >= height_m - 0.35
+    return False, 0, False
 
-    sample_elev = _make_elevation_sampler(*elevation_grid) if elevation_grid else (lambda x, z: 0.0)
-    hist_at = _build_historic_checker(historic_districts)
 
-    # Filter & normalize building records + parts
-    items = []
-    # Main footprints indexed for offline party-wall STRtree
-    occluder_geoms = []
-    occluder_preps = []
-    occluder_tops = []
-    occluder_ids = []
+def _classify_ring_edges(
+    ring_pts, is_hole, rec_id, ground_y, height_m, check_party, wall_default,
+    query_occluders, occluder_ids, occluder_preps, occluder_tops,
+):
+    edge_kinds = []
+    edge_hiddens = []
+    party_edges = 0
+    culled_edges = 0
+    n = len(ring_pts)
+    for i in range(n):
+        if is_hole:
+            edge_kinds.append(WALL_REAR)
+            edge_hiddens.append(0)
+            continue
+        if not check_party:
+            edge_kinds.append(wall_default)
+            edge_hiddens.append(0)
+            continue
+        ax, az = ring_pts[i]
+        bx, bz = ring_pts[(i + 1) % n]
+        is_party, hidden_dm, is_culled = _probe_party_edge(
+            ax, az, bx, bz, rec_id, ground_y, height_m,
+            query_occluders, occluder_ids, occluder_preps, occluder_tops,
+        )
+        if is_party:
+            edge_kinds.append(WALL_LOT_LINE)
+            edge_hiddens.append(hidden_dm)
+            party_edges += 1
+            if is_culled:
+                culled_edges += 1
+        else:
+            edge_kinds.append(wall_default)
+            edge_hiddens.append(0)
+    return edge_kinds, edge_hiddens, party_edges, culled_edges
 
-    def process_record(rec, is_part):
-        geom = rec.get('geom')
-        polys = _poly_parts(geom)
-        if not polys:
-            return
-        # Simplify slightly to drop collinear / micro-jitter vertices while keeping footprints crisp
-        clean_polys = []
-        total_area = 0.0
-        min_g = float('inf')
-        max_g = float('-inf')
-        for p in polys:
-            sp = p.simplify(0.20, preserve_topology=True)
-            for sub in _poly_parts(sp):
-                if sub.area < 8.0:
-                    continue
-                ext = _orient_ring_xz(sub.exterior.coords, is_hole=False)
-                if not ext:
-                    continue
-                holes = []
-                for h in sub.interiors:
-                    hr = _orient_ring_xz(h.coords, is_hole=True)
-                    if hr:
-                        holes.append(hr)
-                clean_polys.append((ext, holes))
-                total_area += sub.area
-                for vx, vz in ext:
-                    gh = sample_elev(vx, vz)
-                    if gh < min_g:
-                        min_g = gh
-                    if gh > max_g:
-                        max_g = gh
-        if not clean_polys:
-            return
-        cx = float(rec['cx'])
-        cz = float(rec['cz'])
-        gc = sample_elev(cx, cz)
-        min_g = min(min_g, gc)
-        max_g = max(max_g, gc)
-        ground_y = max_g + 0.24
-        height_m = max(2.5, min(650.0, float(rec.get('height', 6.0))))
-        min_height_m = max(0.0, min(height_m - 1.0, float(rec.get('min_height', 0.0))))
 
-        hist_name = hist_at(cx, cz)
-        meta = _choose_style_and_colors(
-            city_id,
-            {**rec, 'area': total_area, 'height': height_m},
-            hist_name,
-            zoning_fn,
-            is_part,
+def _build_far_skyline_entry(entry, px, pz):
+    height_m = entry['height']
+    if not (height_m >= 16.0 or (entry['area'] >= 800.0 and height_m >= 10.0)):
+        return None
+    try:
+        mrr = entry['geom'].minimum_rotated_rectangle
+        rc = list(mrr.exterior.coords)
+    except Exception:
+        return None
+    if len(rc) < 4:
+        return None
+    dx0, dz0 = rc[1][0] - rc[0][0], rc[1][1] - rc[0][1]
+    dx1, dz1 = rc[2][0] - rc[1][0], rc[2][1] - rc[1][1]
+    l0 = math.hypot(dx0, dz0)
+    l1 = math.hypot(dx1, dz1)
+    if l0 < 2.0 or l1 < 2.0:
+        return None
+    rot = math.atan2(dz0, dx0)
+    c_pt = mrr.centroid
+    ground_y = entry['ground_y']
+    meta = entry['meta']
+    return (
+        px, pz,
+        int(round(c_pt.x * 10.0)),
+        int(round(c_pt.y * 10.0)),
+        max(1, min(65535, int(round(l0 * 10.0)))),
+        max(1, min(65535, int(round(l1 * 10.0)))),
+        int(round(rot * 1000.0)),
+        max(-32768, min(32767, int(round((ground_y + entry['min_height']) * 10.0)))),
+        max(-32768, min(32767, int(round((ground_y + height_m + 0.22) * 10.0)))),
+        meta['wall_rgb'][0],
+        meta['wall_rgb'][1],
+        meta['wall_rgb'][2],
+        1 if meta['is_glass'] else 0,
+    )
+
+
+def _encode_pack_rings(rings_out, r_vcount, r_ishole, e_vidx_delta, e_wkind, e_hidden, vert_dict, dict_x, dict_z, prev_vidx):
+    for ring_pts, is_hole, edge_kinds, edge_hiddens in rings_out[:255]:
+        r_vcount.append(len(ring_pts))
+        r_ishole.append(1 if is_hole else 0)
+        for (vx, vz), wk, hd in zip(ring_pts, edge_kinds, edge_hiddens):
+            qkey = (int(round(vx * 10.0)), int(round(vz * 10.0)))
+            vidx = vert_dict.get(qkey)
+            if vidx is None:
+                vidx = len(dict_x)
+                vert_dict[qkey] = vidx
+                dict_x.append(qkey[0])
+                dict_z.append(qkey[1])
+            # Sequential new points encode as 0!
+            e_vidx_delta.append(vidx - (prev_vidx + 1))
+            prev_vidx = vidx
+            e_wkind.append(wk)
+            e_hidden.append(hd)
+    return prev_vidx
+
+
+def _encode_pack_file(world_dir, city_id, px, pz, plist):
+    plist.sort(key=lambda e: (e['tile_idx'], e['morton']))
+
+    tile_offsets = [0] * (TILES_PER_PACK + 1)
+    for e in plist:
+        tile_offsets[e['tile_idx'] + 1] += 1
+    for t in range(1, TILES_PER_PACK + 1):
+        tile_offsets[t] += tile_offsets[t - 1]
+
+    b_cx, b_cz = [], []
+    b_ground, b_min_ground = [], []
+    b_min_h, b_h = [], []
+    b_kind, b_style, b_floors = [], [], []
+    b_known, b_arch = [], []
+    b_wr, b_wg, b_wb = [], [], []
+    b_rr, b_rg, b_rb = [], [], []
+    b_year, b_seed, b_rcount = [], [], []
+    r_vcount, r_ishole = [], []
+    e_vidx_delta, e_wkind, e_hidden = [], [], []
+    vert_dict = {}
+    dict_x, dict_z = [], []
+    prev_vidx = -1
+
+    for e in plist:
+        meta = e['meta']
+        b_cx.append(int(round(e['cx'] * 10.0)))
+        b_cz.append(int(round(e['cz'] * 10.0)))
+        b_ground.append(max(-32768, min(32767, int(round(e['ground_y'] * 10.0)))))
+        b_min_ground.append(max(-32768, min(32767, int(round(e['min_ground_y'] * 10.0)))))
+        b_min_h.append(max(0, min(65535, int(round(e['min_height'] * 10.0)))))
+        b_h.append(max(1, min(65535, int(round(e['height'] * 10.0)))))
+        b_kind.append(e['kind'])
+        b_style.append(meta['style'])
+        b_floors.append(meta['floors'])
+        b_known.append(meta['known_mask'])
+        b_arch.append(meta['arch_flags'])
+        b_wr.append(meta['wall_rgb'][0])
+        b_wg.append(meta['wall_rgb'][1])
+        b_wb.append(meta['wall_rgb'][2])
+        b_rr.append(meta['roof_rgb'][0])
+        b_rg.append(meta['roof_rgb'][1])
+        b_rb.append(meta['roof_rgb'][2])
+        b_year.append(meta['year'])
+        b_seed.append(meta['seed'])
+        b_rcount.append(min(255, len(e['rings_out'])))
+        prev_vidx = _encode_pack_rings(
+            e['rings_out'], r_vcount, r_ishole, e_vidx_delta, e_wkind, e_hidden,
+            vert_dict, dict_x, dict_z, prev_vidx,
         )
 
-        rec_id = len(items)
-        entry = {
-            'id': rec_id,
-            'cx': cx,
-            'cz': cz,
-            'ground_y': ground_y,
-            'min_ground_y': min_g,
-            'height': height_m,
-            'min_height': min_height_m,
-            'kind': max(1, min(6, int(rec.get('kind', 1)))),
-            'area': total_area,
-            'is_part': is_part,
-            'polys': clean_polys,
-            'geom': geom,
-            'meta': meta,
-        }
-        items.append(entry)
+    header_cols = {}
+    payload = _pack_section(header_cols, [
+        ('cx', b_cx, 'i32', 'dzs'),
+        ('cz', b_cz, 'i32', 'dzs'),
+        ('groundDm', b_ground, 'i16', 'shuffle'),
+        ('minGroundDm', b_min_ground, 'i16', 'shuffle'),
+        ('minHeightDm', b_min_h, 'u16', 'shuffle'),
+        ('heightDm', b_h, 'u16', 'shuffle'),
+        ('kind', b_kind, 'u8', 'raw'),
+        ('style', b_style, 'u8', 'raw'),
+        ('floors', b_floors, 'u8', 'raw'),
+        ('knownMask', b_known, 'u8', 'raw'),
+        ('archFlags', b_arch, 'u8', 'raw'),
+        ('wallR', b_wr, 'u8', 'raw'),
+        ('wallG', b_wg, 'u8', 'raw'),
+        ('wallB', b_wb, 'u8', 'raw'),
+        ('roofR', b_rr, 'u8', 'raw'),
+        ('roofG', b_rg, 'u8', 'raw'),
+        ('roofB', b_rb, 'u8', 'raw'),
+        ('year', b_year, 'u16', 'shuffle'),
+        ('seed', b_seed, 'u16', 'shuffle'),
+        ('ringCount', b_rcount, 'u8', 'raw'),
+        ('ringVertCount', r_vcount, 'u16', 'shuffle'),
+        ('ringIsHole', r_ishole, 'u8', 'raw'),
+        ('edgeVertIdx', e_vidx_delta, 'i32', 'dzs'),
+        ('edgeWallKind', e_wkind, 'u8', 'raw'),
+        ('edgeHiddenDm', e_hidden, 'u16', 'shuffle'),
+        ('dictX', dict_x, 'i32', 'dzs'),
+        ('dictZ', dict_z, 'i32', 'dzs'),
+    ])
+    header = {
+        'version': 2,
+        'cityId': city_id,
+        'px': px,
+        'pz': pz,
+        'packSize': PACK_SIZE,
+        'tileSize': TILE_SIZE,
+        'buildingCount': len(plist),
+        'ringCount': len(r_vcount),
+        'edgeCount': len(e_vidx_delta),
+        'dictVertCount': len(dict_x),
+        'tileBuildingOffsets': tile_offsets,
+        'columns': header_cols,
+    }
+    tmp_path = os.path.join(world_dir, f'p_{px}_{pz}.tmp.bin.gz')
+    gz_sz, raw_sz, sha = _write_binary_gz(tmp_path, b'GTA2', header, payload)
+    hash8 = sha[:8]
+    final_name = f'p_{px}_{pz}.{hash8}.bin.gz'
+    os.replace(tmp_path, os.path.join(world_dir, final_name))
+    return {
+        'key': f'{px},{pz}',
+        'px': px,
+        'pz': pz,
+        'file': final_name,
+        'hash': hash8,
+        'sha256': sha,
+        'gzipBytes': gz_sz,
+        'rawBytes': raw_sz,
+        'buildings': len(plist),
+        'edges': len(e_vidx_delta),
+        'dictVerts': len(dict_x),
+    }
 
-        if not is_part:
-            top_y = ground_y + height_m
-            for sub in _poly_parts(geom):
-                if sub.area >= 8.0:
-                    occluder_geoms.append(sub)
-                    occluder_preps.append(prep(sub))
-                    occluder_tops.append(top_y)
-                    occluder_ids.append(rec_id)
 
-    for b in buildings:
-        process_record(b, is_part=False)
-    for bp in (building_part_polys or []):
-        process_record(bp, is_part=True)
-
-    # Build STRtree for fast offline party-wall queries
-    strtree = STRtree(occluder_geoms) if occluder_geoms else None
-    has_np_idx = False
-    if strtree is not None and len(occluder_geoms) > 0:
-        # Shapely 2 returns integer indices from query()
-        test_res = strtree.query(occluder_geoms[0])
-        has_np_idx = len(test_res) == 0 or isinstance(test_res[0], (int, np.integer))
-
-    def query_occluders(pt):
-        if strtree is None:
-            return ()
-        hits = strtree.query(pt)
-        if has_np_idx:
-            return hits
-        return ()
-
-    # Classify walls and partition into 1 km packs + far skyline
-    packs = defaultdict(list)
-    far_items = []
-    total_edges = 0
-    party_edges = 0
-    fully_culled_edges = 0
-    total_parts = 0
-
-    for entry in items:
-        if entry['is_part']:
-            total_parts += 1
-        cx, cz = entry['cx'], entry['cz']
-        ground_y = entry['ground_y']
-        height_m = entry['height']
-        min_height_m = entry['min_height']
-        meta = entry['meta']
-        rec_id = entry['id']
-        px = math.floor(cx / PACK_SIZE)
-        pz = math.floor(cz / PACK_SIZE)
-        tx = max(0, min(TILES_PER_SIDE - 1, math.floor((cz - pz * PACK_SIZE) / TILE_SIZE)))
-        tz = max(0, min(TILES_PER_SIDE - 1, math.floor((cx - px * PACK_SIZE) / TILE_SIZE)))
-        tile_idx = tx * TILES_PER_SIDE + tz
-        entry['px'] = px
-        entry['pz'] = pz
-        entry['tile_idx'] = tile_idx
-        entry['morton'] = _morton_u16(cx, cz)
-
-        rings_out = []
-        # Skip neighbor party-wall checks for tall towers' upper parts or isolated houses (>3m away is fast anyway)
-        check_party = (not entry['is_part']) and (height_m <= 90.0) and (not meta['is_house']) and (strtree is not None)
-        wall_default = WALL_SHOP if meta['storefronts'] else WALL_FRONT
-
-        for ext, holes in entry['polys']:
-            for ring_pts, is_hole in [(ext, False)] + [(h, True) for h in holes]:
-                edge_kinds = []
-                edge_hiddens = []
-                n = len(ring_pts)
-                for i in range(n):
-                    ax, az = ring_pts[i]
-                    bx, bz = ring_pts[(i + 1) % n]
-                    total_edges += 1
-                    if is_hole:
-                        edge_kinds.append(WALL_REAR)
-                        edge_hiddens.append(0)
-                        continue
-                    if not check_party:
-                        edge_kinds.append(wall_default)
-                        edge_hiddens.append(0)
-                        continue
-                    dx = bx - ax
-                    dz = bz - az
-                    length = math.hypot(dx, dz)
-                    if length < 0.35:
-                        edge_kinds.append(WALL_LOT_LINE)
-                        edge_hiddens.append(int(round(height_m * 10)))
-                        party_edges += 1
-                        fully_culled_edges += 1
-                        continue
-                    nx = -dz / length
-                    nz = dx / length
-                    hit_min_top = float('inf')
-                    all_hit = True
-                    for t in (0.2, 0.5, 0.8):
-                        sx = ax + dx * t + nx * 0.85
-                        sz = az + dz * t + nz * 0.85
-                        pt = Point(sx, sz)
-                        sample_top = 0.0
-                        for gi in query_occluders(pt):
-                            if occluder_ids[gi] == rec_id:
-                                continue
-                            if occluder_preps[gi].contains(pt):
-                                top = occluder_tops[gi]
-                                if top > sample_top:
-                                    sample_top = top
-                        if sample_top <= ground_y + 0.5:
-                            all_hit = False
-                            break
-                        if sample_top < hit_min_top:
-                            hit_min_top = sample_top
-                    if all_hit and hit_min_top < float('inf'):
-                        hidden_m = max(0.0, hit_min_top - ground_y)
-                        hidden_dm = max(0, min(65535, int(round(hidden_m * 10.0))))
-                        edge_kinds.append(WALL_LOT_LINE)
-                        edge_hiddens.append(hidden_dm)
-                        party_edges += 1
-                        if hidden_m >= height_m - 0.35:
-                            fully_culled_edges += 1
-                    else:
-                        edge_kinds.append(wall_default)
-                        edge_hiddens.append(0)
-                rings_out.append((ring_pts, is_hole, edge_kinds, edge_hiddens))
-
-        entry['rings_out'] = rings_out
-        packs[(px, pz)].append(entry)
-
-        # Far skyline candidate (tall or landmark-massing buildings)
-        if height_m >= 16.0 or (entry['area'] >= 800.0 and height_m >= 10.0):
-            try:
-                mrr = entry['geom'].minimum_rotated_rectangle
-                rc = list(mrr.exterior.coords)
-                if len(rc) >= 4:
-                    dx0, dz0 = rc[1][0] - rc[0][0], rc[1][1] - rc[0][1]
-                    dx1, dz1 = rc[2][0] - rc[1][0], rc[2][1] - rc[1][1]
-                    l0 = math.hypot(dx0, dz0)
-                    l1 = math.hypot(dx1, dz1)
-                    if l0 >= 2.0 and l1 >= 2.0:
-                        rot = math.atan2(dz0, dx0)
-                        c_pt = mrr.centroid
-                        far_items.append((
-                            px, pz,
-                            int(round(c_pt.x * 10.0)),
-                            int(round(c_pt.y * 10.0)),
-                            max(1, min(65535, int(round(l0 * 10.0)))),
-                            max(1, min(65535, int(round(l1 * 10.0)))),
-                            int(round(rot * 1000.0)),
-                            max(-32768, min(32767, int(round((ground_y + min_height_m) * 10.0)))),
-                            max(-32768, min(32767, int(round((ground_y + height_m + 0.22) * 10.0)))),
-                            meta['wall_rgb'][0],
-                            meta['wall_rgb'][1],
-                            meta['wall_rgb'][2],
-                            1 if meta['is_glass'] else 0,
-                        ))
-            except Exception:
-                pass
-
-    # Encode each 1 km pack
-    pack_manifest = []
-    total_gz_bytes = 0
-    total_raw_bytes = 0
-    total_dict_verts = 0
-    total_edge_verts = 0
-
-    for (px, pz) in sorted(packs.keys()):
-        plist = packs[(px, pz)]
-        plist.sort(key=lambda e: (e['tile_idx'], e['morton']))
-
-        tile_offsets = [0] * (TILES_PER_PACK + 1)
-        for e in plist:
-            tile_offsets[e['tile_idx'] + 1] += 1
-        for t in range(1, TILES_PER_PACK + 1):
-            tile_offsets[t] += tile_offsets[t - 1]
-
-        b_cx, b_cz = [], []
-        b_ground, b_min_ground = [], []
-        b_min_h, b_h = [], []
-        b_kind, b_style, b_floors = [], [], []
-        b_known, b_arch = [], []
-        b_wr, b_wg, b_wb = [], [], []
-        b_rr, b_rg, b_rb = [], [], []
-        b_year, b_seed, b_rcount = [], [], []
-
-        r_vcount, r_ishole = [], []
-        e_vidx_delta, e_wkind, e_hidden = [], [], []
-
-        vert_dict = {}
-        dict_x, dict_z = [], []
-        prev_vidx = -1
-
-        for e in plist:
-            meta = e['meta']
-            b_cx.append(int(round(e['cx'] * 10.0)))
-            b_cz.append(int(round(e['cz'] * 10.0)))
-            b_ground.append(max(-32768, min(32767, int(round(e['ground_y'] * 10.0)))))
-            b_min_ground.append(max(-32768, min(32767, int(round(e['min_ground_y'] * 10.0)))))
-            b_min_h.append(max(0, min(65535, int(round(e['min_height'] * 10.0)))))
-            b_h.append(max(1, min(65535, int(round(e['height'] * 10.0)))))
-            b_kind.append(e['kind'])
-            b_style.append(meta['style'])
-            b_floors.append(meta['floors'])
-            b_known.append(meta['known_mask'])
-            b_arch.append(meta['arch_flags'])
-            b_wr.append(meta['wall_rgb'][0])
-            b_wg.append(meta['wall_rgb'][1])
-            b_wb.append(meta['wall_rgb'][2])
-            b_rr.append(meta['roof_rgb'][0])
-            b_rg.append(meta['roof_rgb'][1])
-            b_rb.append(meta['roof_rgb'][2])
-            b_year.append(meta['year'])
-            b_seed.append(meta['seed'])
-            b_rcount.append(min(255, len(e['rings_out'])))
-
-            for ring_pts, is_hole, edge_kinds, edge_hiddens in e['rings_out'][:255]:
-                r_vcount.append(len(ring_pts))
-                r_ishole.append(1 if is_hole else 0)
-                for (vx, vz), wk, hd in zip(ring_pts, edge_kinds, edge_hiddens):
-                    qkey = (int(round(vx * 10.0)), int(round(vz * 10.0)))
-                    vidx = vert_dict.get(qkey)
-                    if vidx is None:
-                        vidx = len(dict_x)
-                        vert_dict[qkey] = vidx
-                        dict_x.append(qkey[0])
-                        dict_z.append(qkey[1])
-                    # Sequential new points encode as 0!
-                    e_vidx_delta.append(vidx - (prev_vidx + 1))
-                    prev_vidx = vidx
-                    e_wkind.append(wk)
-                    e_hidden.append(hd)
-
-        total_dict_verts += len(dict_x)
-        total_edge_verts += len(e_vidx_delta)
-
-        header_cols = {}
-        payload = _pack_section(header_cols, [
-            ('cx', b_cx, 'i32', 'dzs'),
-            ('cz', b_cz, 'i32', 'dzs'),
-            ('groundDm', b_ground, 'i16', 'shuffle'),
-            ('minGroundDm', b_min_ground, 'i16', 'shuffle'),
-            ('minHeightDm', b_min_h, 'u16', 'shuffle'),
-            ('heightDm', b_h, 'u16', 'shuffle'),
-            ('kind', b_kind, 'u8', 'raw'),
-            ('style', b_style, 'u8', 'raw'),
-            ('floors', b_floors, 'u8', 'raw'),
-            ('knownMask', b_known, 'u8', 'raw'),
-            ('archFlags', b_arch, 'u8', 'raw'),
-            ('wallR', b_wr, 'u8', 'raw'),
-            ('wallG', b_wg, 'u8', 'raw'),
-            ('wallB', b_wb, 'u8', 'raw'),
-            ('roofR', b_rr, 'u8', 'raw'),
-            ('roofG', b_rg, 'u8', 'raw'),
-            ('roofB', b_rb, 'u8', 'raw'),
-            ('year', b_year, 'u16', 'shuffle'),
-            ('seed', b_seed, 'u16', 'shuffle'),
-            ('ringCount', b_rcount, 'u8', 'raw'),
-            ('ringVertCount', r_vcount, 'u16', 'shuffle'),
-            ('ringIsHole', r_ishole, 'u8', 'raw'),
-            ('edgeVertIdx', e_vidx_delta, 'i32', 'dzs'),
-            ('edgeWallKind', e_wkind, 'u8', 'raw'),
-            ('edgeHiddenDm', e_hidden, 'u16', 'shuffle'),
-            ('dictX', dict_x, 'i32', 'dzs'),
-            ('dictZ', dict_z, 'i32', 'dzs'),
-        ])
-
-        header = {
-            'version': 2,
-            'cityId': city_id,
-            'px': px,
-            'pz': pz,
-            'packSize': PACK_SIZE,
-            'tileSize': TILE_SIZE,
-            'buildingCount': len(plist),
-            'ringCount': len(r_vcount),
-            'edgeCount': len(e_vidx_delta),
-            'dictVertCount': len(dict_x),
-            'tileBuildingOffsets': tile_offsets,
-            'columns': header_cols,
-        }
-
-        tmp_path = os.path.join(world_dir, f'p_{px}_{pz}.tmp.bin.gz')
-        gz_sz, raw_sz, sha = _write_binary_gz(tmp_path, b'GTA2', header, payload)
-        hash8 = sha[:8]
-        final_name = f'p_{px}_{pz}.{hash8}.bin.gz'
-        final_path = os.path.join(world_dir, final_name)
-        os.replace(tmp_path, final_path)
-
-        total_gz_bytes += gz_sz
-        total_raw_bytes += raw_sz
-        pack_manifest.append({
-            'key': f'{px},{pz}',
-            'px': px,
-            'pz': pz,
-            'file': final_name,
-            'hash': hash8,
-            'sha256': sha,
-            'gzipBytes': gz_sz,
-            'rawBytes': raw_sz,
-            'buildings': len(plist),
-            'edges': len(e_vidx_delta),
-            'dictVerts': len(dict_x),
-        })
-
-    # Encode far skyline (GFS2)
+def _encode_far_skyline(world_dir, city_id, far_items):
     far_items.sort(key=lambda r: (r[0], r[1], r[2], r[3]))
     far_cols = {}
     far_payload = _pack_section(far_cols, [
@@ -1160,7 +1025,170 @@ def build_world_packs(
     far_hash8 = far_sha[:8]
     far_name = f'far-skyline.{far_hash8}.bin.gz'
     os.replace(far_tmp, os.path.join(world_dir, far_name))
+    return {
+        'file': far_name,
+        'hash': far_hash8,
+        'sha256': far_sha,
+        'gzipBytes': far_gz,
+        'rawBytes': far_raw,
+        'count': len(far_items),
+    }
 
+
+def _normalize_record(rec, is_part, rec_id, city_id, sample_elev, hist_at, zoning_fn):
+    geom = rec.get('geom')
+    polys = _poly_parts(geom)
+    if not polys:
+        return None
+    clean_polys, total_area, min_g, max_g = _clean_building_polys(polys, sample_elev)
+    if not clean_polys:
+        return None
+    cx = float(rec['cx'])
+    cz = float(rec['cz'])
+    gc = sample_elev(cx, cz)
+    min_g = min(min_g, gc)
+    max_g = max(max_g, gc)
+    ground_y = max_g + 0.24
+    height_m = max(2.5, min(650.0, float(rec.get('height', 6.0))))
+    min_height_m = max(0.0, min(height_m - 1.0, float(rec.get('min_height', 0.0))))
+    hist_name = hist_at(cx, cz)
+    meta = _choose_style_and_colors(
+        city_id,
+        {**rec, 'area': total_area, 'height': height_m},
+        hist_name,
+        zoning_fn,
+        is_part,
+    )
+    return {
+        'id': rec_id,
+        'cx': cx,
+        'cz': cz,
+        'ground_y': ground_y,
+        'min_ground_y': min_g,
+        'height': height_m,
+        'min_height': min_height_m,
+        'kind': max(1, min(6, int(rec.get('kind', 1)))),
+        'area': total_area,
+        'is_part': is_part,
+        'polys': clean_polys,
+        'geom': geom,
+        'meta': meta,
+    }
+
+
+def build_world_packs(
+    city_id,
+    out_dir,
+    buildings,
+    building_part_polys=None,
+    elevation_grid=None,
+    historic_districts=None,
+    zoning_fn=None,
+    sampled_archetypes=None,
+):
+    """
+    Build GTA2 1 km tiled spatial packs + GFS2 far skyline into `out_dir/world/`.
+    `elevation_grid`: optional tuple `(ex0, ez0, step, cols, rows, elv_cm)`.
+    """
+    world_dir = os.path.join(out_dir, 'world')
+    os.makedirs(world_dir, exist_ok=True)
+    for fn in os.listdir(world_dir):
+        if fn.endswith('.bin.gz') or fn == 'manifest.json':
+            try:
+                os.remove(os.path.join(world_dir, fn))
+            except OSError:
+                pass
+
+    sample_elev = _make_elevation_sampler(*elevation_grid) if elevation_grid else (lambda x, z: 0.0)
+    hist_at = _build_historic_checker(historic_districts)
+
+    items = []
+    occluder_geoms = []
+    occluder_preps = []
+    occluder_tops = []
+    occluder_ids = []
+
+    for is_part, src in ((False, buildings), (True, building_part_polys or ())):
+        for rec in src:
+            entry = _normalize_record(rec, is_part, len(items), city_id, sample_elev, hist_at, zoning_fn)
+            if entry is None:
+                continue
+            items.append(entry)
+            if is_part:
+                continue
+            top_y = entry['ground_y'] + entry['height']
+            for sub in _poly_parts(entry['geom']):
+                if sub.area >= 8.0:
+                    occluder_geoms.append(sub)
+                    occluder_preps.append(prep(sub))
+                    occluder_tops.append(top_y)
+                    occluder_ids.append(entry['id'])
+
+    # Build STRtree for fast offline party-wall queries
+    strtree = STRtree(occluder_geoms) if occluder_geoms else None
+    has_np_idx = False
+    if strtree is not None and occluder_geoms:
+        test_res = strtree.query(occluder_geoms[0])
+        has_np_idx = len(test_res) == 0 or isinstance(test_res[0], (int, np.integer))
+
+    def query_occluders(pt):
+        if strtree is None or not has_np_idx:
+            return ()
+        return strtree.query(pt)
+
+    packs = defaultdict(list)
+    far_items = []
+    total_edges = 0
+    party_edges = 0
+    fully_culled_edges = 0
+    total_parts = 0
+
+    for entry in items:
+        if entry['is_part']:
+            total_parts += 1
+        cx, cz = entry['cx'], entry['cz']
+        px = math.floor(cx / PACK_SIZE)
+        pz = math.floor(cz / PACK_SIZE)
+        tx = max(0, min(TILES_PER_SIDE - 1, math.floor((cz - pz * PACK_SIZE) / TILE_SIZE)))
+        tz = max(0, min(TILES_PER_SIDE - 1, math.floor((cx - px * PACK_SIZE) / TILE_SIZE)))
+        entry['px'] = px
+        entry['pz'] = pz
+        entry['tile_idx'] = tx * TILES_PER_SIDE + tz
+        entry['morton'] = _morton_u16(cx, cz)
+
+        meta = entry['meta']
+        check_party = (not entry['is_part']) and (entry['height'] <= 90.0) and (not meta['is_house']) and (strtree is not None)
+        wall_default = WALL_SHOP if meta['storefronts'] else WALL_FRONT
+
+        rings_out = []
+        for ext, holes in entry['polys']:
+            for ring_pts, is_hole in [(ext, False)] + [(h, True) for h in holes]:
+                ek, eh, pe, ce = _classify_ring_edges(
+                    ring_pts, is_hole, entry['id'], entry['ground_y'], entry['height'],
+                    check_party, wall_default, query_occluders, occluder_ids, occluder_preps, occluder_tops,
+                )
+                total_edges += len(ring_pts)
+                party_edges += pe
+                fully_culled_edges += ce
+                rings_out.append((ring_pts, is_hole, ek, eh))
+
+        entry['rings_out'] = rings_out
+        packs[(px, pz)].append(entry)
+
+        far_entry = _build_far_skyline_entry(entry, px, pz)
+        if far_entry is not None:
+            far_items.append(far_entry)
+
+    pack_manifest = [
+        _encode_pack_file(world_dir, city_id, px, pz, packs[(px, pz)])
+        for (px, pz) in sorted(packs.keys())
+    ]
+    total_gz_bytes = sum(p['gzipBytes'] for p in pack_manifest)
+    total_raw_bytes = sum(p['rawBytes'] for p in pack_manifest)
+    total_dict_verts = sum(p['dictVerts'] for p in pack_manifest)
+    total_edge_verts = sum(p['edges'] for p in pack_manifest)
+
+    far_meta = _encode_far_skyline(world_dir, city_id, far_items)
     dedup_pct = round(100.0 * (1.0 - (total_dict_verts / max(1, total_edge_verts))), 2)
     stats = {
         'totalBuildings': len(items),
@@ -1176,31 +1204,22 @@ def build_world_packs(
         'packCount': len(pack_manifest),
         'farSkylineCount': len(far_items),
     }
-
     manifest = {
         'version': 2,
         'cityId': city_id,
         'packSize': PACK_SIZE,
         'tileSize': TILE_SIZE,
-        'farSkyline': {
-            'file': far_name,
-            'hash': far_hash8,
-            'sha256': far_sha,
-            'gzipBytes': far_gz,
-            'rawBytes': far_raw,
-            'count': len(far_items),
-        },
+        'farSkyline': far_meta,
         'packs': pack_manifest,
         'stats': stats,
     }
-
     manifest_path = os.path.join(world_dir, 'manifest.json')
     with open(manifest_path, 'w', encoding='utf-8') as f:
         json.dump(manifest, f, separators=(',', ':'))
 
     print(
         f"Wrote {world_dir}: {len(pack_manifest)} packs ({total_gz_bytes / 1024:.1f} KB gz), "
-        f"far-skyline={len(far_items)} ({far_gz / 1024:.1f} KB gz), "
+        f"far-skyline={len(far_items)} ({far_meta['gzipBytes'] / 1024:.1f} KB gz), "
         f"buildings={len(items)} (parts={total_parts}), "
         f"party_edges={party_edges}/{total_edges} (fully_culled={fully_culled_edges}), "
         f"vertex_dedup={dedup_pct}%"
@@ -1222,6 +1241,62 @@ def _read_uvarint(data, pos, end):
         shift += 7
 
 
+def _decode_nyb1_ring(raw, state, ends, bounds):
+    n_pts, state['m'] = _read_uvarint(raw, state['m'], ends[0])
+    pts = []
+    for _ in range(n_pts):
+        dx_u, state['x'] = _read_uvarint(raw, state['x'], ends[1])
+        dz_u, state['z'] = _read_uvarint(raw, state['z'], ends[2])
+        state['px'] += (dx_u >> 1) ^ -(dx_u & 1)
+        state['pz'] += (dz_u >> 1) ^ -(dz_u & 1)
+        x = state['px'] * 0.5
+        z = state['pz'] * 0.5
+        bounds[0] = min(bounds[0], x)
+        bounds[1] = max(bounds[1], x)
+        bounds[2] = min(bounds[2], z)
+        bounds[3] = max(bounds[3], z)
+        pts.append((x, z))
+    if len(pts) >= 3 and pts[0] != pts[-1]:
+        pts.append(pts[0])
+    return pts
+
+
+def _decode_nyb1_building(raw, state, ends):
+    height, state['m'] = _read_uvarint(raw, state['m'], ends[0])
+    kind, state['m'] = _read_uvarint(raw, state['m'], ends[0])
+    n_polys, state['m'] = _read_uvarint(raw, state['m'], ends[0])
+    polys = []
+    bounds = [float('inf'), float('-inf'), float('inf'), float('-inf')]
+    for _ in range(n_polys):
+        n_rings, state['m'] = _read_uvarint(raw, state['m'], ends[0])
+        rings = []
+        for _ in range(n_rings):
+            pts = _decode_nyb1_ring(raw, state, ends, bounds)
+            if len(pts) >= 3:
+                rings.append(pts)
+        if not rings or len(rings[0]) < 4:
+            continue
+        try:
+            p = Polygon(rings[0], [r for r in rings[1:] if len(r) >= 4])
+            if not p.is_valid:
+                p = p.buffer(0)
+            polys.extend(sub for sub in _poly_parts(p) if sub.area >= 8.0)
+        except Exception:
+            pass
+    if not polys:
+        return None
+    geom = polys[0] if len(polys) == 1 else MultiPolygon(polys)
+    return {
+        'geom': geom,
+        'cx': (bounds[0] + bounds[1]) * 0.5,
+        'cz': (bounds[2] + bounds[3]) * 0.5,
+        'height': max(3.0, float(height)),
+        'kind': max(1, min(6, int(kind))),
+        'min_height': 0.0,
+        'has_explicit_height': False,
+    }
+
+
 def read_nyb1_buildings(bldg_gz_path):
     """Decode legacy NYB1 binary building footprints (exact match for js/building-geodata.js)."""
     with open(bldg_gz_path, 'rb') as f:
@@ -1233,76 +1308,20 @@ def read_nyb1_buildings(bldg_gz_path):
     magic, meta_len, x_len = struct.unpack_from('<4sII', raw, 0)
     if magic != b'NYB1':
         raise ValueError(f'Invalid NYB1 magic: {magic!r}')
-    m_pos = 12
     m_end = 12 + meta_len
-    x_pos = m_end
-    x_end = x_pos + x_len
-    z_pos = x_end
+    x_end = m_end + x_len
     z_end = len(raw)
-    if z_pos > z_end:
+    if x_end > z_end:
         raise ValueError('Invalid NYB1: section out of bounds')
 
-    count, m_pos = _read_uvarint(raw, m_pos, m_end)
-    px = 0
-    pz = 0
+    count, m_pos = _read_uvarint(raw, 12, m_end)
+    state = {'m': m_pos, 'x': m_end, 'z': x_end, 'px': 0, 'pz': 0}
+    ends = (m_end, x_end, z_end)
     buildings = []
     for _ in range(count):
-        height, m_pos = _read_uvarint(raw, m_pos, m_end)
-        kind, m_pos = _read_uvarint(raw, m_pos, m_end)
-        n_polys, m_pos = _read_uvarint(raw, m_pos, m_end)
-        polys = []
-        min_x = float('inf')
-        max_x = float('-inf')
-        min_z = float('inf')
-        max_z = float('-inf')
-        for _ in range(n_polys):
-            n_rings, m_pos = _read_uvarint(raw, m_pos, m_end)
-            rings = []
-            for _ in range(n_rings):
-                n_pts, m_pos = _read_uvarint(raw, m_pos, m_end)
-                pts = []
-                for _ in range(n_pts):
-                    dx_u, x_pos = _read_uvarint(raw, x_pos, x_end)
-                    dz_u, z_pos = _read_uvarint(raw, z_pos, z_end)
-                    px += (dx_u >> 1) ^ -(dx_u & 1)
-                    pz += (dz_u >> 1) ^ -(dz_u & 1)
-                    x = px * 0.5
-                    z = pz * 0.5
-                    if x < min_x:
-                        min_x = x
-                    if x > max_x:
-                        max_x = x
-                    if z < min_z:
-                        min_z = z
-                    if z > max_z:
-                        max_z = z
-                    pts.append((x, z))
-                if len(pts) >= 3:
-                    if pts[0] != pts[-1]:
-                        pts.append(pts[0])
-                    rings.append(pts)
-            if rings and len(rings[0]) >= 4:
-                try:
-                    p = Polygon(rings[0], [r for r in rings[1:] if len(r) >= 4])
-                    if not p.is_valid:
-                        p = p.buffer(0)
-                    for sub in _poly_parts(p):
-                        if sub.area >= 8.0:
-                            polys.append(sub)
-                except Exception:
-                    pass
-        if not polys:
-            continue
-        geom = polys[0] if len(polys) == 1 else MultiPolygon(polys)
-        buildings.append({
-            'geom': geom,
-            'cx': (min_x + max_x) * 0.5,
-            'cz': (min_z + max_z) * 0.5,
-            'height': max(3.0, float(height)),
-            'kind': max(1, min(6, int(kind))),
-            'min_height': 0.0,
-            'has_explicit_height': False,
-        })
+        rec = _decode_nyb1_building(raw, state, ends)
+        if rec is not None:
+            buildings.append(rec)
     return buildings
 
 
@@ -1321,6 +1340,90 @@ def read_elv2_grid(elv_gz_path):
     return (ex0, ez0, step, cols, rows, cm)
 
 
+def _load_districts_and_zoning(districts_path):
+    if not os.path.isfile(districts_path):
+        return [], None
+    with open(districts_path, 'r', encoding='utf-8') as f:
+        dj = json.load(f)
+    historic_districts = dj.get('historic') or []
+    zcell = 150.0
+    zgrid = defaultdict(list)
+    for item in dj.get('landuse') or []:
+        if not isinstance(item, list) or len(item) < 7:
+            continue
+        code = int(item[0])
+        coords = item[1:]
+        pts = [(coords[i], coords[i + 1]) for i in range(0, len(coords) - 1, 2)]
+        if len(pts) < 3:
+            continue
+        try:
+            p = Polygon(pts)
+            if not p.is_valid:
+                p = p.buffer(0)
+            if p.is_empty:
+                continue
+            minx, minz, maxx, maxz = p.bounds
+            p_prep = prep(p)
+        except Exception:
+            continue
+        for ix in range(int(minx // zcell), int(maxx // zcell) + 1):
+            for iz in range(int(minz // zcell), int(maxz // zcell) + 1):
+                zgrid[(ix, iz)].append((code, minx, minz, maxx, maxz, p_prep))
+    if not zgrid:
+        return historic_districts, None
+
+    def _zoning(x, z):
+        pt = None
+        for code, minx, minz, maxx, maxz, p_prep in zgrid.get((int(x // zcell), int(z // zcell)), ()):
+            if not (minx <= x <= maxx and minz <= z <= maxz):
+                continue
+            if pt is None:
+                pt = Point(x, z)
+            if p_prep.contains(pt):
+                return code
+        return 0
+
+    return historic_districts, _zoning
+
+
+def _find_nearest_building(buildings, bcell, rx, rz, max_d2=64.0):
+    gx, gz = int(rx // 16), int(rz // 16)
+    best_i = -1
+    best_d2 = max_d2
+    for dx in (-1, 0, 1):
+        for dz in (-1, 0, 1):
+            for bi in bcell.get((gx + dx, gz + dz), ()):
+                d2 = (buildings[bi]['cx'] - rx) ** 2 + (buildings[bi]['cz'] - rz) ** 2
+                if d2 < best_d2:
+                    best_d2 = d2
+                    best_i = bi
+    return best_i
+
+
+def _attach_roof_shapes(buildings, roof_path):
+    if not os.path.isfile(roof_path):
+        return
+    code_to_name = {1: 'gabled', 2: 'hipped', 3: 'flat', 4: 'gambrel', 5: 'half-hipped', 6: 'skillion'}
+    with open(roof_path, 'r', encoding='utf-8') as f:
+        rs_flat = json.load(f)
+    if not isinstance(rs_flat, list) or len(rs_flat) < 3:
+        return
+    bcell = defaultdict(list)
+    for bi, b in enumerate(buildings):
+        bcell[(int(b['cx'] // 16), int(b['cz'] // 16))].append(bi)
+    matched = 0
+    for i in range(0, len(rs_flat) - 2, 3):
+        rx, rz, rcode = float(rs_flat[i]), float(rs_flat[i + 1]), int(rs_flat[i + 2])
+        rname = code_to_name.get(rcode)
+        if not rname or rcode == 3:
+            continue
+        best_i = _find_nearest_building(buildings, bcell, rx, rz)
+        if best_i >= 0:
+            buildings[best_i]['roof_shape'] = rname
+            matched += 1
+    print(f'[world-pack] Matched {matched} roof shapes from roof-shapes.json')
+
+
 def build_world_packs_from_legacy_dir(city_id, city_dir):
     """Upgrade an existing legacy city pack directory (NYB1 + ELV2) into GTA2 + GFS2 world packs."""
     bldg_path = os.path.join(city_dir, 'building-geodata.bin.gz')
@@ -1336,78 +1439,10 @@ def build_world_packs_from_legacy_dir(city_id, city_dir):
         elv_grid = read_elv2_grid(elv_path)
         print(f'[world-pack] Loaded ELV2 elevation grid {elv_grid[3]}x{elv_grid[4]} at {elv_grid[2]} m')
 
-    historic_districts = []
-    zoning_fn = None
-    districts_path = os.path.join(city_dir, 'data', 'districts.json')
-    if os.path.isfile(districts_path):
-        with open(districts_path, 'r', encoding='utf-8') as f:
-            dj = json.load(f)
-        historic_districts = dj.get('historic') or []
-        zcell = 150.0
-        zgrid = defaultdict(list)
-        for item in dj.get('landuse') or []:
-            if not isinstance(item, list) or len(item) < 7:
-                continue
-            code = int(item[0])
-            coords = item[1:]
-            pts = [(coords[i], coords[i + 1]) for i in range(0, len(coords) - 1, 2)]
-            if len(pts) < 3:
-                continue
-            try:
-                p = Polygon(pts)
-                if not p.is_valid:
-                    p = p.buffer(0)
-                if p.is_empty:
-                    continue
-                minx, minz, maxx, maxz = p.bounds
-                p_prep = prep(p)
-                for ix in range(int(minx // zcell), int(maxx // zcell) + 1):
-                    for iz in range(int(minz // zcell), int(maxz // zcell) + 1):
-                        zgrid[(ix, iz)].append((code, minx, minz, maxx, maxz, p_prep))
-            except Exception:
-                pass
-        if zgrid:
-            def _zoning(x, z):
-                pt = None
-                for code, minx, minz, maxx, maxz, p_prep in zgrid.get((int(x // zcell), int(z // zcell)), ()):
-                    if minx <= x <= maxx and minz <= z <= maxz:
-                        if pt is None:
-                            pt = Point(x, z)
-                        if p_prep.contains(pt):
-                            return code
-                return 0
-            zoning_fn = _zoning
-
-    # Attach explicit roof shapes from data/roof-shapes.json (flat [x, z, code])
-    roof_path = os.path.join(city_dir, 'data', 'roof-shapes.json')
-    if os.path.isfile(roof_path):
-        code_to_name = {1: 'gabled', 2: 'hipped', 3: 'flat', 4: 'gambrel', 5: 'half-hipped', 6: 'skillion'}
-        with open(roof_path, 'r', encoding='utf-8') as f:
-            rs_flat = json.load(f)
-        if isinstance(rs_flat, list) and len(rs_flat) >= 3:
-            bcell = defaultdict(list)
-            for bi, b in enumerate(buildings):
-                bcell[(int(b['cx'] // 16), int(b['cz'] // 16))].append(bi)
-            matched = 0
-            for i in range(0, len(rs_flat) - 2, 3):
-                rx, rz, rcode = float(rs_flat[i]), float(rs_flat[i + 1]), int(rs_flat[i + 2])
-                rname = code_to_name.get(rcode)
-                if not rname or rcode == 3:
-                    continue
-                gx, gz = int(rx // 16), int(rz // 16)
-                best_i = -1
-                best_d2 = 64.0  # 8 m radius
-                for dx in (-1, 0, 1):
-                    for dz in (-1, 0, 1):
-                        for bi in bcell.get((gx + dx, gz + dz), ()):
-                            d2 = (buildings[bi]['cx'] - rx) ** 2 + (buildings[bi]['cz'] - rz) ** 2
-                            if d2 < best_d2:
-                                best_d2 = d2
-                                best_i = bi
-                if best_i >= 0:
-                    buildings[best_i]['roof_shape'] = rname
-                    matched += 1
-            print(f'[world-pack] Matched {matched} roof shapes from roof-shapes.json')
+    historic_districts, zoning_fn = _load_districts_and_zoning(
+        os.path.join(city_dir, 'data', 'districts.json'),
+    )
+    _attach_roof_shapes(buildings, os.path.join(city_dir, 'data', 'roof-shapes.json'))
 
     return build_world_packs(
         city_id=city_id,
@@ -1428,4 +1463,3 @@ if __name__ == '__main__':
     args = parser.parse_args()
     cdir = os.path.join(args.cities_dir, args.city)
     build_world_packs_from_legacy_dir(args.city, cdir)
-
