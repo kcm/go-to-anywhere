@@ -196,6 +196,95 @@ ROOF_GRAVEL_PALETTE = [
     (108, 86, 72),
 ]
 
+# Regional wall and roof palettes for all remaining 20 cities
+PARIS_WALL_PALETTE = [
+    (232, 224, 206),  # Haussmann cream limestone
+    (222, 212, 192),  # warm Lutetian limestone
+    (238, 232, 218),  # pale ivory stone
+    (212, 200, 178),  # aged sandstone
+    (226, 216, 198),  # soft ochre stone
+]
+PARIS_ROOF_PALETTE = [
+    (92, 104, 118),   # Parisian zinc grey-blue
+    (78, 90, 104),    # weathered slate-zinc
+    (104, 116, 128),  # light zinc
+    (68, 78, 92),     # dark mansard slate
+]
+SLATE_ROOF_PALETTE = [
+    (72, 76, 84),     # dark slate
+    (88, 92, 100),    # charcoal slate
+    (62, 66, 74),     # deep slate
+    (98, 94, 90),     # weathered grey-brown slate
+]
+TERRACOTTA_ROOF_PALETTE = [
+    (178, 94, 66),    # classic terracotta tile
+    (162, 82, 58),    # aged clay tile
+    (194, 114, 78),   # sun-baked tile
+    (148, 78, 56),    # deep sienna tile
+]
+AMSTERDAM_WALL_PALETTE = [
+    (124, 64, 52),    # dark canal brick
+    (148, 74, 56),    # warm Dutch red brick
+    (92, 68, 58),     # charcoal brown brick
+    (228, 220, 202),  # gable cream
+    (112, 58, 48),    # plum brick
+    (68, 64, 62),     # near-black merchant house
+]
+VENICE_WALL_PALETTE = [
+    (214, 168, 98),   # Venetian ochre
+    (188, 108, 82),   # faded terracotta
+    (212, 152, 138),  # Venetian rose
+    (234, 218, 178),  # buttercream plaster
+    (222, 206, 184),  # warm aged plaster
+    (198, 132, 92),   # burnt sienna stucco
+]
+BARCELONA_WALL_PALETTE = [
+    (224, 206, 176),  # Eixample warm sandstone
+    (214, 176, 122),  # honey ochre
+    (198, 126, 92),   # Catalan terracotta
+    (232, 222, 200),  # sunlit cream
+    (218, 192, 158),  # warm travertine
+]
+LONDON_WALL_PALETTE = [
+    (198, 176, 132),  # London yellow stock brick
+    (156, 78, 60),    # Georgian red brick
+    (222, 216, 202),  # Portland stone
+    (236, 232, 220),  # Regency cream stucco
+    (176, 148, 114),  # weathered buff brick
+]
+NORTHEAST_WALL_PALETTE = [
+    (128, 84, 68),    # brownstone
+    (154, 78, 60),    # classic red brick
+    (212, 202, 182),  # warm limestone
+    (188, 182, 172),  # precast stone
+    (142, 102, 82),   # dark rusticated brick
+    (222, 214, 198),  # pale terra cotta / stone
+]
+EASTASIA_WALL_PALETTE = [
+    (204, 204, 200),  # warm modern concrete
+    (224, 220, 212),  # pale ceramic tile
+    (236, 234, 228),  # off-white facade
+    (176, 182, 188),  # cool grey tower panel
+    (214, 204, 188),  # light sand tile
+]
+COASTAL_WALL_PALETTE = [
+    (234, 226, 210),  # sun-washed stucco
+    (222, 206, 178),  # warm coastal sandstone
+    (240, 238, 232),  # off-white plaster
+    (226, 196, 156),  # soft ochre
+    (224, 182, 166),  # soft coral
+    (202, 214, 212),  # pale sea mist
+]
+NORTHAM_WALL_PALETTE = [
+    (162, 92, 72),    # brick
+    (196, 174, 144),  # warm wood / clapboard
+    (168, 182, 164),  # Pacific sage
+    (228, 222, 208),  # cream siding
+    (138, 148, 158),  # slate grey
+    (214, 198, 174),  # warm taupe
+]
+
+
 _HEX6_RE = re.compile(r'^#?([0-9a-fA-F]{6})$')
 _HEX3_RE = re.compile(r'^#?([0-9a-fA-F]{3})$')
 
@@ -416,7 +505,35 @@ def _sf_region_palette(city_id, x, z, hist_name, kind, mat_name, height, h_val):
         # Marina / Sunset / Richmond coastal pastel stucco
         return SF_STUCCOS_PALETTE[h_val % len(SF_STUCCOS_PALETTE)], False
 
-    # Generic fallback for other cities
+    # City-specific regional palettes (leaving SF above untouched)
+    if city_id == 'paris':
+        return PARIS_WALL_PALETTE[h_val % len(PARIS_WALL_PALETTE)], False
+    if city_id == 'amsterdam':
+        return AMSTERDAM_WALL_PALETTE[h_val % len(AMSTERDAM_WALL_PALETTE)], False
+    if city_id == 'venice':
+        return VENICE_WALL_PALETTE[h_val % len(VENICE_WALL_PALETTE)], False
+    if city_id == 'barcelona':
+        return BARCELONA_WALL_PALETTE[h_val % len(BARCELONA_WALL_PALETTE)], False
+    if city_id == 'london':
+        return LONDON_WALL_PALETTE[h_val % len(LONDON_WALL_PALETTE)], False
+    if city_id in ('newyork', 'boston', 'chicago'):
+        if hist_name:
+            return SF_BRICK_PALETTE[h_val % len(SF_BRICK_PALETTE)], False
+        return NORTHEAST_WALL_PALETTE[h_val % len(NORTHEAST_WALL_PALETTE)], False
+    if city_id in ('tokyo', 'hongkong'):
+        if hist_name:
+            return SF_HILLS_PALETTE[h_val % len(SF_HILLS_PALETTE)], False
+        return EASTASIA_WALL_PALETTE[h_val % len(EASTASIA_WALL_PALETTE)], False
+    if city_id in ('rio', 'capetown', 'sydney', 'tampa', 'pompanobeach'):
+        if hist_name and height < 24.0:
+            return VENICE_WALL_PALETTE[h_val % len(VENICE_WALL_PALETTE)], False
+        return COASTAL_WALL_PALETTE[h_val % len(COASTAL_WALL_PALETTE)], False
+    if city_id in ('seattle', 'vancouver', 'oakland', 'annarbor', 'royaloak'):
+        if hist_name:
+            return SF_BRICK_PALETTE[h_val % len(SF_BRICK_PALETTE)], False
+        return NORTHAM_WALL_PALETTE[h_val % len(NORTHAM_WALL_PALETTE)], False
+
+    # Generic fallback for any custom city
     if hist_name:
         return SF_BRICK_PALETTE[h_val % len(SF_BRICK_PALETTE)], False
     if kind == 1:
@@ -491,7 +608,17 @@ def _choose_style_and_colors(city_id, rec, hist_name, zoning_fn, is_part):
             wall_rgb, _ = _sf_region_palette(city_id, x, z, hist_name, kind, tags_mat, h, hv)
 
     if roof_rgb is None:
-        roof_rgb = ROOF_GRAVEL_PALETTE[(hv >> 8) % len(ROOF_GRAVEL_PALETTE)]
+        ri = hv >> 8
+        if city_id == 'paris':
+            roof_rgb = PARIS_ROOF_PALETTE[ri % len(PARIS_ROOF_PALETTE)]
+        elif city_id in ('london', 'amsterdam'):
+            roof_rgb = SLATE_ROOF_PALETTE[ri % len(SLATE_ROOF_PALETTE)]
+        elif city_id in ('venice', 'barcelona'):
+            roof_rgb = TERRACOTTA_ROOF_PALETTE[ri % len(TERRACOTTA_ROOF_PALETTE)]
+        elif city_id in ('sydney', 'rio', 'capetown', 'tampa', 'pompanobeach') and h <= 14.0 and not is_glass:
+            roof_rgb = TERRACOTTA_ROOF_PALETTE[ri % len(TERRACOTTA_ROOF_PALETTE)]
+        else:
+            roof_rgb = ROOF_GRAVEL_PALETTE[ri % len(ROOF_GRAVEL_PALETTE)]
 
     # Ground-floor storefronts flag
     storefronts = (
@@ -539,13 +666,13 @@ def _choose_style_and_colors(city_id, rec, hist_name, zoning_fn, is_part):
     if (not is_glass) and h >= 6.0 and not is_house and (style in (0, 1, 5, 6, 7, 8, 9, 10)):
         arch_flags |= ARCH_CORNICE
 
-    # SF Victorian/Edwardian 3D bay windows
+    # SF Victorian/Edwardian & Boston brownstone 3D bay windows
     if (
         (not is_glass)
         and (not is_house)
         and 6.0 <= h <= 24.0
         and kind in (1, 2)
-        and (city_id == 'sanfrancisco' or bool(hist_name))
+        and (city_id in ('sanfrancisco', 'boston') or bool(hist_name))
         and (hv & 3) != 0  # ~75% of qualifying buildings get bay windows
     ):
         arch_flags |= ARCH_BAY_WINDOW
@@ -674,7 +801,7 @@ def build_world_packs(
         min_g = min(min_g, gc)
         max_g = max(max_g, gc)
         ground_y = max_g + 0.24
-        height_m = max(2.5, min(350.0, float(rec.get('height', 6.0))))
+        height_m = max(2.5, min(650.0, float(rec.get('height', 6.0))))
         min_height_m = max(0.0, min(height_m - 1.0, float(rec.get('min_height', 0.0))))
 
         hist_name = hist_at(cx, cz)
