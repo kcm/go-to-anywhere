@@ -10,6 +10,7 @@ import { buildCityBlocks } from './buildings.js';
 import { setDistricts } from './districts.js';
 import { setRoofShapes } from './houses.js';
 import { buildStreetDetails } from './street-details.js';
+import { buildCivicProps } from './civic-props.js';
 import { createTrafficSystem, createHighwayTraffic } from './traffic.js';
 import { buildRoadPaint } from './road-paint.js';
 import { buildTrafficControls } from './traffic-controls.js';
@@ -132,6 +133,9 @@ export async function buildCityWorld({
   const streetDetails = details.made;
   markInit('streetDetails');
 
+  const civicProps = await loadCityJson('data/civic-props.json', null);
+  const civicPart = live.keep(`civicProps-${ACTIVE_CITY_ID}`, () => cityPart((g) => buildCivicProps(g, civicProps), { cull: setupSceneCulling, still: true }), { inputs: [heights], from: [cityAssetPath('data/civic-props.json'), 'js/civic-props.js'] });
+
   await showLoadingStage('Creating traffic and pedestrian routes...');
   const traffic = live.keep(`traffic-${ACTIVE_CITY_ID}`, () => cityPart((g) => createTrafficSystem(g, grid.made.sidewalks, [
     ...grid.made.footprints,
@@ -223,7 +227,7 @@ export async function buildCityWorld({
       { x: it.x + it.dx * it.height * 0.6, y: it.g, z: it.z + it.dz * it.height * 0.6 }, Math.min(1, 0.4 + spin * 0.2))
   });
 
-  const parts = [grid, cascadesPart, riverPeoplePart, outskirtsPart, landmarks, blocks, details, traffic, highway, roadPaint, controlsPart, signsPart, railPart, parkedPart, roadWorkPart];
+  const parts = [grid, cascadesPart, riverPeoplePart, outskirtsPart, landmarks, blocks, details, civicPart, traffic, highway, roadPaint, controlsPart, signsPart, railPart, parkedPart, roadWorkPart];
   for (const part of parts) {
     scene.add(part.group);
     cullAlso(part.culled);

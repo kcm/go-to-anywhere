@@ -8,6 +8,8 @@ import { ACTIVE_CITY_ID, cityAssetPath } from './city-packs.js';
 import { decodeFarSkyline } from './world-pack-codec.js';
 import { createFarSkylineMaterial } from './tsl-materials.js';
 import { buildHouses } from './houses.js';
+import { buildChurches, churchPlan } from './churches.js';
+import { createPackDetailSystem } from './pack-details.js';
 import { gpuOnly, dropBuffers } from './gpu-only.js';
 
 const CACHE_NAME = 'gta-world-v2';
@@ -158,11 +160,13 @@ function disposeObjectTree(root) {
 }
 
 export async function createWorldStreamer({
+  scene,
   group,
   materials,
   landmarkReserves = [],
   addresses = null,
   tier = { name: 'light' },
+  cityDetailOpts = { waterTowerProb: 0.04, allowFireEscapes: true },
   onColliders = null,
   onBlocksChanged = null,
 }) {
@@ -184,6 +188,8 @@ export async function createWorldStreamer({
   const streamGroup = new THREE.Group();
   streamGroup.name = 'StreamedWorldPacks';
   group.add(streamGroup);
+
+  const packDetails = scene ? createPackDetailSystem(scene, group) : null;
 
   const trimMat = new THREE.MeshStandardNodeMaterial({
     vertexColors: true,
@@ -270,18 +276,35 @@ export async function createWorldStreamer({
   }
 
   function attachHouses(entry) {
-    if (entry.housesBuilt || !entry.houseRecords || !entry.houseRecords.length) return;
-    const hGroup = buildHouses(entry.houseRecords, addresses, { quiet: true });
-    for (const m of hGroup.children) {
-      delete m.userData.shadowStandIn;
-      m.userData.streamed = true;
+    if (entry.housesBuilt) return;
+    if (entry.houseRecords && entry.houseRecords.length) {
+      const hGroup = buildHouses(entry.houseRecords, addresses, { quiet: true });
+      for (const m of hGroup.children) {
+        delete m.userData.shadowStandIn;
+        m.userData.streamed = true;
+      }
+      gpuOnly(hGroup);
+      entry.group.add(hGroup);
+      hGroup.updateMatrixWorld(true);
+      entry.houseGroup = hGroup;
     }
-    gpuOnly(hGroup);
-    entry.group.add(hGroup);
-    hGroup.updateMatrixWorld(true);
-    entry.houseGroup = hGroup;
+    if (entry.churchRecords && entry.churchRecords.length) {
+      const churchItems = [];
+      for (const rec of entry.churchRecords) {
+        const plan = churchPlan(rec);
+        if (plan) churchItems.push({ ...rec, plan });
+      }
+      if (churchItems.length) {
+        const cGroup = buildChurches(churchItems);
+        cGroup.userData.streamed = true;
+        gpuOnly(cGroup);
+        entry.group.add(cGroup);
+        cGroup.updateMatrixWorld(true);
+      }
+    }
     entry.housesBuilt = true;
-    entry.houseRecords = null; // free JS memory once uploaded
+    entry.houseRecords = null;
+    entry.churchRecords = null;
   }
 
   function mountPackResult(meta, msg) {
@@ -332,6 +355,8 @@ export async function createWorldStreamer({
       trimMesh,
       houseGroup: null,
       houseRecords: msg.houseRecords || [],
+      churchRecords: msg.churchRecords || [],
+      details: msg.details || null,
       housesBuilt: false,
       colliders: msg.colliders || [],
       footprints: msg.footprints || [],
@@ -340,7 +365,7 @@ export async function createWorldStreamer({
 
     const dist = packDistance(meta.px, meta.pz, packSize, lastFocus.x, lastFocus.z);
     if (trimMesh) trimMesh.visible = dist <= 520;
-    if (dist <= radii.houseRadius && entry.houseRecords.length) {
+    if (dist <= radii.houseRadius && (entry.houseRecords.length || entry.churchRecords.length)) {
       attachHouses(entry);
     }
 
@@ -356,6 +381,8 @@ export async function createWorldStreamer({
     workerJobsDone++;
     totalSkippedPartyWalls += msg.metrics.skippedPartyWalls || 0;
     totalWalls += msg.metrics.totalWalls || 0;
+
+    packDetails?.refresh(loaded, lastFocus.x, lastFocus.z);
 
     if (onColliders && entry.colliders.length) {
       onColliders(entry.colliders, null);
@@ -392,6 +419,7 @@ export async function createWorldStreamer({
           buffer,
           landmarkReserves,
           materialCount: materials.length,
+          cityDetailOpts,
         }, [buffer]);
       });
       pending.delete(key);
@@ -411,6 +439,7 @@ export async function createWorldStreamer({
     disposeObjectTree(entry.group);
     const farMesh = farMeshes.get(key);
     if (farMesh) farMesh.visible = true;
+    packDetails?.refresh(loaded, lastFocus.x, lastFocus.z);
     if (onColliders && entry.colliders.length) {
       onColliders(null, new Set(entry.colliders));
     }
@@ -436,11 +465,12 @@ export async function createWorldStreamer({
         evictPack(key);
       } else {
         if (entry.trimMesh) entry.trimMesh.visible = d <= 520;
-        if (!entry.housesBuilt && d <= radii.houseRadius && entry.houseRecords?.length) {
+        if (!entry.housesBuilt && d <= radii.houseRadius && (entry.houseRecords?.length || entry.churchRecords?.length)) {
           attachHouses(entry);
         }
       }
     }
+    packDetails?.refresh(loaded, x, z);
 
     // Cancel pending packs that drifted beyond evictRadius
     for (const key of pending) {
@@ -481,10 +511,15 @@ export async function createWorldStreamer({
     const initial = scored.filter((c) => c.d <= 420);
     const toLoad = initial.length ? initial.slice(0, 4) : scored.slice(0, 1);
     await Promise.all(toLoad.map((c) => loadPack(c.meta, { waitWorker: true })));
+    packDetails?.refresh(loaded, x, z);
     console.info(
       `[world-streamer] ${ACTIVE_CITY_ID}: preloaded ${loaded.size}/${manifest.packs.length} packs, ` +
       `farSkyline=${farSkylineCount}, totalGzip=${((manifest.stats?.totalGzipBytes || 0) / 1024).toFixed(0)} KB`
     );
+  }
+
+  function updateLights(focusPos) {
+    packDetails?.updateLights(focusPos);
   }
 
   function getStats() {
@@ -506,6 +541,7 @@ export async function createWorldStreamer({
   function dispose() {
     for (const w of workers) w.terminate();
     for (const key of [...loaded.keys()]) evictPack(key);
+    packDetails?.dispose();
     farMat.dispose();
     trimMat.dispose();
   }
@@ -514,6 +550,7 @@ export async function createWorldStreamer({
     manifest,
     preloadAround,
     update,
+    updateLights,
     getStats,
     dispose,
   };

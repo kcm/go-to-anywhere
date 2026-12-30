@@ -12,6 +12,7 @@
     "city:build": "python3 tools/build-city-pack.py",
     "city:archetypes": "python3 tools/sample-city-archetypes.py",
     "city:world": "python3 tools/world_pack_builder.py --city",
+    "city:enrich": "python3 tools/overture_enrich.py --city",
     "deploy": "python3 tools/deploy-gh-pages.py",
     "test": "node --test tests/city-packs.test.cjs",
     "test:review": "node --test tests/review-fixes.test.cjs",

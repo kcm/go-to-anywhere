@@ -68,6 +68,7 @@ import {
 import { groundHeightNode } from './terrain.js';
 import { CASCADE_WAVES } from './cascades.js';
 import { hot } from '../lamp-game.js';
+import { getPbrTextures } from './pbr-textures.js';
 
 // Procedural city materials: facades and interiors, vegetation, roads, water and lighting effects.
 
@@ -1080,7 +1081,15 @@ function createPreWarBuildingMaterial(opts = {}) {
     const masonryTint = mix(wallTint, mix(cTrim, color(0x88837a), foundationPlinth), trimMix)
       .mul(brickRnd.mul(0.14).add(1.0))
       .mul(brickShiftVec);
-    const masonryWithMortar = mix(masonryTint, masonryTint.mul(0.62), mortarJoint);
+    const pbr = getPbrTextures();
+    const isBrickHue = ((stoneColor >> 16) & 0xff) > (((stoneColor >> 8) & 0xff) + 24);
+    const pbrWallUV = vec2(uCoord, vCoord).mul(0.28);
+    const pbrWallCol = texture(isBrickHue ? pbr.brickColor : pbr.stoneColor, pbrWallUV).rgb;
+    const pbrWallLuma = dot(pbrWallCol, vec3(0.299, 0.587, 0.114));
+    const pbrFade = smoothstep(95.0, 32.0, length(cameraPosition.sub(positionWorld)));
+    const pbrWallMod = mix(float(1.0), pbrWallLuma.mul(1.22).clamp(0.68, 1.28), pbrFade.mul(0.32));
+
+    const masonryWithMortar = mix(masonryTint, masonryTint.mul(0.62), mortarJoint).mul(pbrWallMod);
     const masonryWeathered = mix(masonryWithMortar, cSoot, sootDirt)
       .mul(float(1.0).sub(corniceShadow))
       .mul(float(1.0).sub(isSillUnderShadow.mul(0.45)))
@@ -1103,7 +1112,8 @@ function createPreWarBuildingMaterial(opts = {}) {
 
     const frameCol = masonryTint.mul(0.46).mul(recessShade);
     const roofNoise = noise2D(positionWorld.xz.mul(0.35));
-    const roofBase = mix(cTrim.mul(0.42), cTrim.mul(0.62), roofNoise);
+    const pbrRoofLuma = dot(texture(pbr.roofColor, positionWorld.xz.mul(0.18)).rgb, vec3(0.299, 0.587, 0.114));
+    const roofBase = mix(cTrim.mul(0.42), cTrim.mul(0.62), roofNoise).mul(mix(float(1.0), pbrRoofLuma.mul(1.25).clamp(0.7, 1.25), pbrFade.mul(0.3)));
     const roofCol = bldgTint ? mix(roofBase, bldgTint.rgb.mul(roofNoise.mul(0.24).add(0.86)), bldgTint.w) : roofBase;
 
     const wallOrRoof = mix(masonryWeathered, roofCol, isRoof);
@@ -1123,8 +1133,12 @@ function createPreWarBuildingMaterial(opts = {}) {
     const pooledRough = float(1.0).sub(smoothstep(0.0, 0.32, winY)).mul(0.38);
     const glassRough = float(0.14).add(pooledRough);
 
-    const stoneGrain = noise2D(vec2(uCoord.mul(8.0), vCoord.mul(8.0))).mul(0.12);
-    const surface = mix(mix(float(0.78).add(stoneGrain), glassRough, isWindow), storefront.roughness, storefront.mask);
+    const pbr = getPbrTextures();
+    const isBrickHue = ((stoneColor >> 16) & 0xff) > (((stoneColor >> 8) & 0xff) + 24);
+    const pbrRough = texture(isBrickHue ? pbr.brickRough : pbr.stoneRough, vec2(uCoord, vCoord).mul(0.28)).r;
+    const stoneGrain = noise2D(vec2(uCoord.mul(8.0), vCoord.mul(8.0))).mul(0.10);
+    const wallRough = mix(float(0.76).add(stoneGrain), pbrRough.mul(0.95).clamp(0.55, 0.96), 0.35);
+    const surface = mix(mix(wallRough, glassRough, isWindow), storefront.roughness, storefront.mask);
     return mix(surface, entrance.roughness, entrance.mask);
   })();
 
@@ -1964,11 +1978,17 @@ function createRoadSurfaceMaterial() {
     // Binder-rich (dark) & ravelled, aggregate-exposed (pale) mottling a stride or so across
     const mottle = noise2D(vec2(wx.mul(0.9), wz.mul(0.9)).add(41.0)).mul(0.65).add(noise2D(vec2(wx.mul(2.3), wz.mul(2.3)).add(7.0)).mul(0.35));
 
+    const pbr = getPbrTextures();
+    const pbrAsphaltLuma = dot(texture(pbr.asphaltColor, vec2(wx, wz).mul(0.22)).rgb, vec3(0.299, 0.587, 0.114));
+    const pbrAsphaltFade = smoothstep(0.06, 0.015, pixelSize);
+    const pbrAsphaltMod = mix(float(1.0), pbrAsphaltLuma.mul(1.32).clamp(0.72, 1.24), pbrAsphaltFade.mul(0.38));
+
     const baseAsphalt = mix(
       cAsphaltDark,
       cAsphaltLight,
       fineGrain.mul(0.3).add(microAggregate.mul(0.22)).add(patchNoise.mul(0.22)).add(smoothstep(0.3, 0.7, mottle).mul(0.26)).sub(0.04)
     )
+      .mul(pbrAsphaltMod)
       .mul(float(1.0).sub(oilyStain.mul(0.32)))
       .mul(float(1.0).sub(tarSeam));
 
@@ -1991,9 +2011,11 @@ function createRoadSurfaceMaterial() {
   })();
 
   mat.roughnessNode = Fn(() => {
+    const pbr = getPbrTextures();
+    const pbrAsphaltRough = texture(pbr.asphaltRough, positionWorld.xz.mul(0.22)).r;
     const microRough = mix(float(0.04), noise2D(positionWorld.xz.mul(12.0)).mul(0.08), smoothstep(0.08, 0.03, pixelSize));
     // Tar sealant is glossier, oil satin, fresh patches a little tighter, potholes & cracks rougher
-    const dry = float(0.90).add(microRough)
+    const dry = mix(float(0.90).add(microRough), pbrAsphaltRough.clamp(0.62, 0.98), 0.32)
       .sub(patchSeal.mul(0.3))
       .sub(tarSnake.mul(0.38))
       .sub(oilDrip.mul(0.18))

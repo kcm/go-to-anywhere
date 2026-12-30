@@ -70,6 +70,7 @@ ROOF_SHAPE_CODES = {
     'onion': 7,
     'mansard': 8,
     'round': 9,
+    'church': 10,
 }
 
 CSS_OSM_COLORS = {
@@ -636,6 +637,27 @@ def _choose_style_and_colors(city_id, rec, hist_name, zoning_fn, is_part):
         (kind == 1 and h <= 9.5 and area < 280.0 and is_house_parcel) or small_shed
     )
 
+    # Church detection (mirrors js/buildings.js churchPlan gate)
+    is_church = (
+        (not is_part)
+        and kind != 5
+        and 140.0 <= area <= 5000.0
+        and 7.0 <= h < 40.0
+        and (use == 9 or bool(rec.get('is_church')))
+    )
+    if is_church:
+        roof_shape_code = 10
+        is_house = False
+
+    # Regional 3D roof defaults when no explicit OSM roof:shape is present
+    if roof_shape_code == 0 and (not is_part) and (not is_house) and (not is_glass):
+        if city_id == 'paris' and 11.0 <= h <= 30.0:
+            roof_shape_code = 8  # mansard
+        elif city_id == 'amsterdam' and 7.0 <= h <= 20.0 and area < 280.0:
+            roof_shape_code = 1  # gabled
+        elif city_id in ('venice', 'barcelona') and 6.0 <= h <= 16.0 and area < 420.0:
+            roof_shape_code = 2  # hipped
+
     # Known/confidence bitmask
     known_mask = 0
     if has_explicit_height:
@@ -657,18 +679,21 @@ def _choose_style_and_colors(city_id, rec, hist_name, zoning_fn, is_part):
 
     # Architectural detail flags for tile worker 3D relief
     arch_flags = (roof_shape_code & 0x0F) << 4
-    is_pitched = roof_shape_code in (1, 2, 3, 4, 5, 7, 8)
-    if is_pitched:
+    is_pitched = roof_shape_code in (1, 2, 3, 4, 5, 6, 7, 8)
+    if is_church:
+        pass
+    elif is_pitched:
         arch_flags |= ARCH_PITCHED_ROOF
     elif h >= 6.0 and not is_house:
         arch_flags |= ARCH_PARAPET
 
-    if (not is_glass) and h >= 6.0 and not is_house and (style in (0, 1, 5, 6, 7, 8, 9, 10)):
+    if (not is_church) and (not is_glass) and h >= 6.0 and not is_house and (style in (0, 1, 5, 6, 7, 8, 9, 10)):
         arch_flags |= ARCH_CORNICE
 
     # SF Victorian/Edwardian & Boston brownstone 3D bay windows
     if (
-        (not is_glass)
+        (not is_church)
+        and (not is_glass)
         and (not is_house)
         and 6.0 <= h <= 24.0
         and kind in (1, 2)
